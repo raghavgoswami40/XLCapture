@@ -290,6 +290,7 @@ namespace SnapLite
             p.AddArc(r.X, r.Y, d, d, 180, 90); p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
             p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); p.AddArc(r.X, r.Bottom - d, d, d, 90, 90); p.CloseFigure(); return p;
         }
+        internal static bool HasThumb(string path) { lock (cache) { Bitmap b; return cache.TryGetValue(path, out b) && b != null; } }
         public static void Forget(string path) { lock (cache) { Bitmap b; if (cache.TryGetValue(path, out b) && b != null) b.Dispose(); cache.Remove(path); } }
 
         public void ScrollToCurrent()
@@ -311,15 +312,15 @@ namespace SnapLite
             if (t.Doc != null && t.Path == null) return null;
             string key = t.Path; Bitmap b;
             lock (cache) if (cache.TryGetValue(key, out b)) return b;
-            if (t.Badge == "MP4" || t.Badge == "AVI") return null;
             lock (loading) { if (loading.Contains(key)) return null; loading.Add(key); }
             ThreadPool.QueueUserWorkItem(delegate
             {
                 Bitmap th = null;
                 try
                 {
-                    Bitmap src = key.EndsWith(Project.Ext, StringComparison.OrdinalIgnoreCase) ? Project.ReadPreview(key) : SessionDoc.IsSessionFile(key) ? SessionDoc.ReadThumbnail(key, 400) : null;
-                    if (src == null && !key.EndsWith(Project.Ext, StringComparison.OrdinalIgnoreCase) && !SessionDoc.IsSessionFile(key)) using (var fs = new FileStream(key, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) using (var im = Image.FromStream(fs, false, false)) src = new Bitmap(im);
+                    bool vid = t.Badge == "MP4" || t.Badge == "AVI";      // a video shows its first picture
+                    Bitmap src = vid ? MediaBridge.Frame(key, TimeSpan.Zero) : key.EndsWith(Project.Ext, StringComparison.OrdinalIgnoreCase) ? Project.ReadPreview(key) : SessionDoc.IsSessionFile(key) ? SessionDoc.ReadThumbnail(key, 400) : null;
+                    if (src == null && !vid && !key.EndsWith(Project.Ext, StringComparison.OrdinalIgnoreCase) && !SessionDoc.IsSessionFile(key)) using (var fs = new FileStream(key, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) using (var im = Image.FromStream(fs, false, false)) src = new Bitmap(im);
                     if (src != null) { float k = Math.Min(1f, 320f / Math.Max(src.Width, src.Height)); th = Effects.Resize(src, Math.Max(1, (int)(src.Width * k)), Math.Max(1, (int)(src.Height * k))); src.Dispose(); }
                 }
                 catch { }

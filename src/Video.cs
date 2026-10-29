@@ -27,6 +27,12 @@ namespace SnapLite
     {
         public static T Wait<T>(IAsyncOperation<T> op) { var ev = new ManualResetEvent(false); op.Completed = delegate(IAsyncOperation<T> o, AsyncStatus s) { ev.Set(); }; ev.WaitOne(); return op.GetResults(); }
         public static void Wait(IAsyncAction op) { var ev = new ManualResetEvent(false); op.Completed = delegate(IAsyncAction o, AsyncStatus s) { ev.Set(); }; ev.WaitOne(); op.GetResults(); }
+        public static void Wait<P>(IAsyncActionWithProgress<P> op, Action<P> progress)
+        {
+            var ev = new ManualResetEvent(false);
+            if (progress != null) op.Progress = delegate(IAsyncActionWithProgress<P> o, P p) { progress(p); };
+            op.Completed = delegate(IAsyncActionWithProgress<P> o, AsyncStatus s) { ev.Set(); }; ev.WaitOne(); op.GetResults();
+        }
         public static void Wait<T, P>(IAsyncOperationWithProgress<T, P> op, Action<P> progress)
         {
             var ev = new ManualResetEvent(false);
@@ -107,6 +113,73 @@ namespace SnapLite
         public bool HasAudio { get { return dataBytes > 4000; } }
     }
 
+    // ------------------------------------------------------------------ sound for the AVI
+    // The microphone's wav and the system sound's wav mixed into one stereo 16-bit 44.1 kHz track (a raw file), so the AVI carries its own sound and one
+    // conversion makes the MP4.
+    static class WavMix
+    {
+        public const int Rate = 44100;
+        class Src : IDisposable
+        {
+            readonly FileStream fs; readonly BinaryReader br; int ch, rate; long left; double step, frac; short pl, pr, nl, nr; int zeros;
+            public Src(string path)
+            {
+                fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 16); br = new BinaryReader(fs);
+                try
+                {
+                    fs.Position = 12; bool got = false;
+                    while (fs.Position + 8 <= fs.Length)
+                    {
+                        string id = Encoding.ASCII.GetString(br.ReadBytes(4)); long size = br.ReadUInt32(); long next = fs.Position + size + (size & 1);
+                        if (id == "fmt ") { int tag = br.ReadInt16(); ch = br.ReadInt16(); rate = br.ReadInt32(); br.ReadInt32(); br.ReadInt16(); int bits = br.ReadInt16(); if (tag != 1 || bits != 16 || ch < 1 || ch > 2 || rate < 8000) throw new InvalidDataException("not 16-bit PCM"); got = true; fs.Position = next; }
+                        else if (id == "data") { if (!got) throw new InvalidDataException("no format"); left = Math.Min(size, fs.Length - fs.Position); break; }
+                        else fs.Position = next;
+                    }
+                    if (!got || left <= 0) throw new InvalidDataException("no sound");
+                }
+                catch { fs.Dispose(); throw; }
+                step = rate / (double)Rate; Read(out pl, out pr); Read(out nl, out nr);
+            }
+            void Read(out short l, out short r)
+            {
+                if (left < ch * 2) { zeros++; l = r = 0; return; }
+                l = br.ReadInt16(); r = ch >= 2 ? br.ReadInt16() : l; left -= ch * 2;
+            }
+            public bool Done { get { return zeros >= 2; } }
+            public void Next(out int l, out int r)
+            {
+                while (frac >= 1.0) { pl = nl; pr = nr; Read(out nl, out nr); frac -= 1.0; }
+                l = (int)(pl + (nl - pl) * frac); r = (int)(pr + (nr - pr) * frac); frac += step;
+            }
+            public void Dispose() { br.Close(); }
+        }
+        // returns the bytes written to the raw file (0: no usable sound)
+        public static long Mix(IList<string> wavs, string rawPath)
+        {
+            var srcs = new List<Src>();
+            try
+            {
+                foreach (var w in wavs) { try { if (File.Exists(w)) srcs.Add(new Src(w)); } catch { } }
+                if (srcs.Count == 0) return 0;
+                long bytes = 0; var buf = new byte[1 << 16]; int n = 0;
+                using (var o = new FileStream(rawPath, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
+                {
+                    while (srcs.Any(x => !x.Done))
+                    {
+                        int l = 0, r = 0;
+                        foreach (var x in srcs) { int a, b; x.Next(out a, out b); l += a; r += b; }
+                        l = Math.Max(-32768, Math.Min(32767, l)); r = Math.Max(-32768, Math.Min(32767, r));
+                        buf[n++] = (byte)(l & 255); buf[n++] = (byte)((l >> 8) & 255); buf[n++] = (byte)(r & 255); buf[n++] = (byte)((r >> 8) & 255);
+                        if (n == buf.Length) { o.Write(buf, 0, n); bytes += n; n = 0; }
+                    }
+                    if (n > 0) { o.Write(buf, 0, n); bytes += n; }
+                }
+                return bytes;
+            }
+            finally { foreach (var x in srcs) x.Dispose(); }
+        }
+    }
+
     // ------------------------------------------------------------------ MJPEG AVI
     class AviWriter
     {
@@ -124,29 +197,54 @@ namespace SnapLite
         public void Add(byte[] jpg) { fr.Write(jpg, 0, jpg.Length); if ((jpg.Length & 1) == 1) { fr.WriteByte(0); sizes.Add(jpg.Length + 1); } else sizes.Add(jpg.Length); realSizes.Add(jpg.Length); }
         readonly List<int> realSizes = new List<int>();
         public int Frames { get { return sizes.Count; } }
-        public void Finish()
+        // the file: the pictures and, when there is sound, a stereo 16-bit 44.1 kHz PCM track (from WavMix) cut into one piece per picture
+        public void Finish(string pcm = null, long pcmBytes = 0)
         {
             fr.Flush(); fr.Dispose();
-            int n = sizes.Count; long moviBytes = 4 + sizes.Sum(s => 8L + s);
+            int n = sizes.Count; const int blockAlign = 4; bool aud = pcm != null && pcmBytes >= blockAlign && n > 0;
+            long audBytes = aud ? (pcmBytes / blockAlign) * blockAlign : 0;
+            var asz = new int[n];
+            if (aud) { long done = 0; for (int i = 0; i < n; i++) { long upto = i == n - 1 ? audBytes : (audBytes * (i + 1) / n / blockAlign) * blockAlign; asz[i] = (int)(upto - done); done = upto; } }
+            int na = asz.Count(x => x > 0);
+            long moviBytes = 4 + sizes.Sum(x => 8L + x) + asz.Where(x => x > 0).Sum(x => 8L + x);
             using (var o = new FileStream(path, FileMode.Create)) using (var bw = new BinaryWriter(o))
             {
-                Action<string> cc = delegate(string s) { bw.Write(Encoding.ASCII.GetBytes(s)); };
-                int hdrlSize = 4 + 8 + 56 + 8 + 4 + 8 + 56 + 8 + 40; // 'hdrl' + avih + LIST strl(strh strf)
-                long riff = 4 + (8 + hdrlSize) + (8 + moviBytes) + (8 + 16L * n);
+                Action<string> cc = delegate(string t) { bw.Write(Encoding.ASCII.GetBytes(t)); };
+                int hdrlSize = 4 + 8 + 56 + 8 + 4 + 8 + 56 + 8 + 40 + (aud ? 8 + 4 + 8 + 56 + 8 + 18 : 0);      // 'hdrl' + avih + LIST strl(strh strf) [+ LIST strl(strh strf) for the sound]
+                int entries = n + na;
+                long riff = 4 + (8 + hdrlSize) + (8 + moviBytes) + (8 + 16L * entries);
                 cc("RIFF"); bw.Write((int)riff); cc("AVI ");
                 cc("LIST"); bw.Write(hdrlSize); cc("hdrl");
-                cc("avih"); bw.Write(56); bw.Write(1000000 / fps); bw.Write(0); bw.Write(0); bw.Write(0x10); bw.Write(n); bw.Write(0); bw.Write(1); bw.Write(w * h * 3); bw.Write(w); bw.Write(h); bw.Write(0); bw.Write(0); bw.Write(0); bw.Write(0);
+                cc("avih"); bw.Write(56); bw.Write(1000000 / fps); bw.Write(0); bw.Write(0); bw.Write(0x10); bw.Write(n); bw.Write(0); bw.Write(aud ? 2 : 1); bw.Write(w * h * 3); bw.Write(w); bw.Write(h); bw.Write(0); bw.Write(0); bw.Write(0); bw.Write(0);
                 cc("LIST"); bw.Write(4 + 8 + 56 + 8 + 40); cc("strl");
                 cc("strh"); bw.Write(56); cc("vids"); cc("MJPG"); bw.Write(0); bw.Write((short)0); bw.Write((short)0); bw.Write(0); bw.Write(1); bw.Write(fps); bw.Write(0); bw.Write(n); bw.Write(w * h * 3); bw.Write(-1); bw.Write(0); bw.Write((short)0); bw.Write((short)0); bw.Write((short)w); bw.Write((short)h);
                 cc("strf"); bw.Write(40); bw.Write(40); bw.Write(w); bw.Write(h); bw.Write((short)1); bw.Write((short)24); cc("MJPG"); bw.Write(w * h * 3); bw.Write(0); bw.Write(0); bw.Write(0); bw.Write(0);
+                if (aud)
+                {
+                    cc("LIST"); bw.Write(4 + 8 + 56 + 8 + 18); cc("strl");
+                    cc("strh"); bw.Write(56); cc("auds"); bw.Write(0); bw.Write(0); bw.Write((short)0); bw.Write((short)0); bw.Write(0); bw.Write(1); bw.Write(WavMix.Rate); bw.Write(0); bw.Write((int)(audBytes / blockAlign)); bw.Write(WavMix.Rate * blockAlign / 4); bw.Write(-1); bw.Write(blockAlign); bw.Write(0L);
+                    cc("strf"); bw.Write(18); bw.Write((short)1); bw.Write((short)2); bw.Write(WavMix.Rate); bw.Write(WavMix.Rate * blockAlign); bw.Write((short)blockAlign); bw.Write((short)16); bw.Write((short)0);
+                }
                 cc("LIST"); bw.Write((int)moviBytes); cc("movi");
                 bw.Flush();
-                using (var src = new FileStream(tempFrames, FileMode.Open))
+                var idx = new List<long[]>(entries);      // stream (0 picture, 1 sound), offset, size
+                long off = 4;
+                using (var src = new FileStream(tempFrames, FileMode.Open)) using (var snd = aud ? new FileStream(pcm, FileMode.Open, FileAccess.Read) : null)
                 {
                     var buf = new byte[1 << 16];
-                    for (int fi = 0; fi < n; fi++) { cc("00dc"); bw.Write(realSizes[fi]); int left = sizes[fi]; while (left > 0) { int r = src.Read(buf, 0, Math.Min(buf.Length, left)); if (r <= 0) break; bw.Write(buf, 0, r); left -= r; } }
+                    for (int fi = 0; fi < n; fi++)
+                    {
+                        cc("00dc"); bw.Write(realSizes[fi]); int left = sizes[fi]; while (left > 0) { int r = src.Read(buf, 0, Math.Min(buf.Length, left)); if (r <= 0) break; bw.Write(buf, 0, r); left -= r; }
+                        idx.Add(new long[] { 0, off, realSizes[fi] }); off += 8 + sizes[fi];
+                        if (asz[fi] > 0)
+                        {
+                            cc("01wb"); bw.Write(asz[fi]); left = asz[fi]; while (left > 0) { int r = snd.Read(buf, 0, Math.Min(buf.Length, left)); if (r <= 0) break; bw.Write(buf, 0, r); left -= r; }
+                            idx.Add(new long[] { 1, off, asz[fi] }); off += 8 + asz[fi];
+                        }
+                    }
                 }
-                cc("idx1"); bw.Write(16 * n); int off = 4; for (int fi = 0; fi < n; fi++) { cc("00dc"); bw.Write(0x10); bw.Write(off); bw.Write(realSizes[fi]); off += 8 + sizes[fi]; }
+                cc("idx1"); bw.Write(16 * entries);
+                foreach (var e in idx) { cc(e[0] == 0 ? "00dc" : "01wb"); bw.Write(0x10); bw.Write((int)e[1]); bw.Write((int)e[2]); }
             }
             try { File.Delete(tempFrames); } catch { }
         }
@@ -253,32 +351,174 @@ namespace SnapLite
             }
             catch (Exception ex) { error = ex.Message; return false; }
         }
+        // Windows' transcoder, which uses the graphics card's video encoder: about 15 times faster than the composer (8 seconds of 1080p: 0.4 s, not 7 s) and the same
+        // quality. It converts one file (optionally a part of it); the composer is kept for joining and as a fallback.
+        static bool Transcode(string src, string dst, int w, int h, int fps, bool audio, TimeSpan? from, TimeSpan? to, Action<double> progress, out string error)
+        {
+            error = "";
+            try
+            {
+                var vf = Winrt.Wait(StorageFile.GetFileFromPathAsync(src));
+                var folder = Winrt.Wait(StorageFolder.GetFolderFromPathAsync(Path.GetDirectoryName(dst)));
+                var outFile = Winrt.Wait(folder.CreateFileAsync(Path.GetFileName(dst), CreationCollisionOption.ReplaceExisting));
+                var prof = MediaEncodingProfile.CreateMp4(VideoEncodingQuality.HD720p);
+                prof.Video.Width = (uint)(w & ~1); prof.Video.Height = (uint)(h & ~1); prof.Video.Bitrate = (uint)Math.Max(1500000, Math.Min(12000000, (long)w * h * fps / 3));
+                prof.Video.FrameRate.Numerator = (uint)fps; prof.Video.FrameRate.Denominator = 1;
+                if (!audio) prof.Audio = null;
+                var tc = new MediaTranscoder { HardwareAccelerationEnabled = true };
+                if (from.HasValue && from.Value.TotalSeconds > 0) tc.TrimStartTime = from.Value;
+                if (to.HasValue && to.Value.TotalSeconds > 0) tc.TrimStopTime = to.Value;
+                var prep = Winrt.Wait(tc.PrepareFileTranscodeAsync(vf, outFile, prof));
+                if (!prep.CanTranscode) { error = "Windows could not convert the video (" + prep.FailureReason + ")."; return false; }
+                Winrt.Wait(prep.TranscodeAsync(), progress);
+                return new FileInfo(dst).Length > 1000;
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+        // a recording's AVI (with its sound inside) to MP4
+        public static bool Fast(string avi, string mp4, int w, int h, int fps, bool audio, out string error) { return Transcode(avi, mp4, w, h, fps, audio, null, null, null, out error); }
+        // keep the part from..to: the transcoder first, the composer if that cannot
+        public static bool TrimFast(string src, string dst, TimeSpan from, TimeSpan to, Action<double> progress, out string error)
+        {
+            error = "";
+            try
+            {
+                var f = Winrt.Wait(StorageFile.GetFileFromPathAsync(src)); var clip = Winrt.Wait(MediaClip.CreateFromFileAsync(f));
+                var pr = clip.GetVideoEncodingProperties(); int w = (int)pr.Width, h = (int)pr.Height, fps = FrameRate(clip); bool audio = true;
+                try { audio = Winrt.Wait(MediaEncodingProfile.CreateFromFileAsync(f)).Audio != null; } catch { }
+                if (Transcode(src, dst, w, h, fps, audio, from, to, progress, out error)) return true;
+            }
+            catch (Exception ex) { error = ex.Message; }
+            return Trim(src, dst, from, to, progress, out error);
+        }
+        // join the files, one after another, at the size of the first
+        public static bool Combine(IList<string> paths, string dst, Action<double> progress, out string error)
+        {
+            error = "";
+            try
+            {
+                var comp = new MediaComposition(); int w = 0, h = 0, fps = 15;
+                for (int i = 0; i < paths.Count; i++)
+                {
+                    var clip = Winrt.Wait(MediaClip.CreateFromFileAsync(Winrt.Wait(StorageFile.GetFileFromPathAsync(paths[i]))));
+                    if (i == 0) { var pr = clip.GetVideoEncodingProperties(); w = (int)pr.Width; h = (int)pr.Height; fps = FrameRate(clip); }
+                    comp.Clips.Add(clip);
+                }
+                return Render(comp, dst, w, h, fps, progress, out error, true);
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
         public static TimeSpan Duration(string path)
         {
             var f = Winrt.Wait(StorageFile.GetFileFromPathAsync(path)); var clip = Winrt.Wait(MediaClip.CreateFromFileAsync(f)); return clip.OriginalDuration;
         }
+        // the clip's frames per second (15 for XLCapture's own recordings)
+        public static int FrameRate(MediaClip clip)
+        {
+            var fr = clip.GetVideoEncodingProperties().FrameRate; return fr.Denominator == 0 || fr.Numerator == 0 ? 15 : (int)Math.Max(1, Math.Min(120, Math.Round(fr.Numerator / (double)fr.Denominator)));
+        }
+        // keep the part from..to
         public static bool Trim(string src, string dst, TimeSpan from, TimeSpan to, Action<double> progress, out string error)
         {
             error = "";
             try
             {
                 var f = Winrt.Wait(StorageFile.GetFileFromPathAsync(src)); var clip = Winrt.Wait(MediaClip.CreateFromFileAsync(f));
-                int w = 0, h = 0; var pr = clip.GetVideoEncodingProperties(); w = (int)pr.Width; h = (int)pr.Height;
+                var pr = clip.GetVideoEncodingProperties(); int w = (int)pr.Width, h = (int)pr.Height, fps = FrameRate(clip);
                 clip.TrimTimeFromStart = from; clip.TrimTimeFromEnd = clip.OriginalDuration - to;
                 var comp = new MediaComposition(); comp.Clips.Add(clip);
-                return Render(comp, dst, w, h, 15, progress, out error);
+                return Render(comp, dst, w, h, fps, progress, out error, true);
             }
             catch (Exception ex) { error = ex.Message; return false; }
         }
-        static bool Render(MediaComposition comp, string mp4, int w, int h, int fps, Action<double> progress, out string error)
+        // take the part from..to out, and join what was before it to what was after it
+        public static bool Cut(string src, string dst, TimeSpan from, TimeSpan to, Action<double> progress, out string error)
+        {
+            error = "";
+            try
+            {
+                var f = Winrt.Wait(StorageFile.GetFileFromPathAsync(src)); var head = Winrt.Wait(MediaClip.CreateFromFileAsync(f));
+                var pr = head.GetVideoEncodingProperties(); int w = (int)pr.Width, h = (int)pr.Height, fps = FrameRate(head);
+                var dur = head.OriginalDuration; var tail = head.Clone(); var comp = new MediaComposition();
+                if (from.TotalSeconds > 0.05) { head.TrimTimeFromEnd = dur - from; comp.Clips.Add(head); }
+                if ((dur - to).TotalSeconds > 0.05) { tail.TrimTimeFromStart = to; comp.Clips.Add(tail); }
+                if (comp.Clips.Count == 0) { error = "Nothing would be left of the video."; return false; }
+                return Render(comp, dst, w, h, fps, progress, out error, true);
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+        static byte[] Bytes(Windows.Storage.Streams.IRandomAccessStream s)
+        {
+            var reader = new Windows.Storage.Streams.DataReader(s.GetInputStreamAt(0)); uint n = Winrt.Wait(reader.LoadAsync((uint)s.Size));
+            var bytes = new byte[n]; reader.ReadBytes(bytes); reader.Dispose(); return bytes;
+        }
+        // one frame at full size
+        public static Bitmap Frame(string path, TimeSpan at)
+        {
+            var f = Winrt.Wait(StorageFile.GetFileFromPathAsync(path)); var clip = Winrt.Wait(MediaClip.CreateFromFileAsync(f));
+            var pr = clip.GetVideoEncodingProperties(); var comp = new MediaComposition(); comp.Clips.Add(clip);
+            if (at > clip.OriginalDuration) at = clip.OriginalDuration;
+            using (var img = Winrt.Wait(comp.GetThumbnailAsync(at, (int)pr.Width, (int)pr.Height, VideoFramePrecision.NearestFrame)))
+            using (var st = new MemoryStream(Bytes(img))) using (var b = new Bitmap(st)) return new Bitmap(b);
+        }
+        // the exact length and frame rate (WPF's player rounds its length down to whole seconds)
+        public static TimeSpan Info(string path, out int fps)
+        {
+            var f = Winrt.Wait(StorageFile.GetFileFromPathAsync(path)); var clip = Winrt.Wait(MediaClip.CreateFromFileAsync(f)); fps = FrameRate(clip); return clip.OriginalDuration;
+        }
+        static MediaClip Load(string path) { return Winrt.Wait(MediaClip.CreateFromFileAsync(Winrt.Wait(StorageFile.GetFileFromPathAsync(path)))); }
+        public class MarkShape { public string Png; public TimeSpan From, To; }                         // a transparent picture shown from..to
+        public class MarkBlur { public Rectangle Rect; public int Size; public TimeSpan From, To; }     // a rectangle of the video blurred from..to
+        // Draw marks over a video: each shape as a transparent picture shown for its own part, and each blur by blurring its rectangle for its own part. A rectangle is
+        // blurred by playing that part of the video again, shrunk to the rectangle's own region and made small, and putting it back over the rectangle: shrinking and
+        // stretching blurs it.
+        public static bool Overlay(string src, string dst, IList<MarkShape> shapes, IList<MarkBlur> blurs, Action<double> progress, out string error)
+        {
+            error = ""; var temps = new List<string>();
+            try
+            {
+                var main = Load(src); var pr = main.GetVideoEncodingProperties(); int w = (int)pr.Width, h = (int)pr.Height, fps = FrameRate(main); var length = main.OriginalDuration;
+                var comp = new MediaComposition(); comp.Clips.Add(main); var layer = new MediaOverlayLayer(); string dir = Path.GetDirectoryName(dst);
+                foreach (var bl in blurs)
+                {
+                    var from = bl.From; var to = bl.To > length ? length : bl.To; if (to - from < TimeSpan.FromSeconds(0.05)) continue;
+                    var r = Rectangle.Intersect(bl.Rect, new Rectangle(0, 0, w, h)); if (r.Width < 4 || r.Height < 4) continue; int k = Math.Max(4, Math.Min(60, bl.Size));
+                    int rw = r.Width & ~1, rh = r.Height & ~1, tw = Math.Max(2, (rw / k) & ~1), th = Math.Max(2, (rh / k) & ~1);
+                    // 1: the region, shrunk, in the corner of a picture big enough for the video encoder (which refuses small pictures)
+                    int cw = Math.Max(256, tw), ch = Math.Max(144, th); cw &= ~1; ch &= ~1; double sx = tw / (double)rw, sy = th / (double)rh;
+                    string small = Path.Combine(dir, "xlcapture-blur-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".mp4"), big = Path.ChangeExtension(small, ".wmv"); temps.Add(small); temps.Add(big);
+                    var c1 = new MediaComposition(); var under = Load(src); var over = Load(src);
+                    foreach (var c in new[] { under, over }) { c.TrimTimeFromStart = from; c.TrimTimeFromEnd = c.OriginalDuration - to; }
+                    c1.Clips.Add(under); var l1 = new MediaOverlayLayer(); l1.Overlays.Add(new MediaOverlay(over, new Windows.Foundation.Rect(-r.X * sx, -r.Y * sy, w * sx, h * sy), 1.0) { AudioEnabled = false }); c1.OverlayLayers.Add(l1);
+                    if (!Render(c1, small, cw, ch, fps, null, out error, true)) return false;
+                    // 2: that corner stretched back to the region's size: blurred
+                    var c2 = new MediaComposition(); c2.Clips.Add(Load(small)); var l2 = new MediaOverlayLayer();
+                    l2.Overlays.Add(new MediaOverlay(Load(small), new Windows.Foundation.Rect(0, 0, cw * (rw / (double)tw), ch * (rh / (double)th)), 1.0) { AudioEnabled = false }); c2.OverlayLayers.Add(l2);
+                    if (!Render(c2, big, rw, rh, fps, null, out error, true)) return false;
+                    layer.Overlays.Add(new MediaOverlay(Load(big), new Windows.Foundation.Rect(r.X, r.Y, r.Width, r.Height), 1.0) { Delay = from, AudioEnabled = false });
+                }
+                foreach (var sh in shapes)
+                {
+                    var from = sh.From; var to = sh.To > length ? length : sh.To; if (to - from < TimeSpan.FromSeconds(0.05)) continue;
+                    var img = Winrt.Wait(MediaClip.CreateFromImageFileAsync(Winrt.Wait(StorageFile.GetFileFromPathAsync(sh.Png)), to - from));
+                    layer.Overlays.Add(new MediaOverlay(img, new Windows.Foundation.Rect(0, 0, w, h), 1.0) { Delay = from });
+                }
+                comp.OverlayLayers.Add(layer);
+                return Render(comp, dst, w, h, fps, progress, out error, true);
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+            finally { GC.Collect(); GC.WaitForPendingFinalizers(); foreach (var t in temps) { try { File.Delete(t); } catch { } } }
+        }
+        static bool Render(MediaComposition comp, string mp4, int w, int h, int fps, Action<double> progress, out string error, bool precise = false)
         {
             error = "";
             var folder = Winrt.Wait(StorageFolder.GetFolderFromPathAsync(Path.GetDirectoryName(mp4)));
             var outFile = Winrt.Wait(folder.CreateFileAsync(Path.GetFileName(mp4), CreationCollisionOption.ReplaceExisting));
-            var prof = MediaEncodingProfile.CreateMp4(VideoEncodingQuality.HD720p);
-            if (w > 0 && h > 0) { prof.Video.Width = (uint)(w & ~1); prof.Video.Height = (uint)(h & ~1); prof.Video.Bitrate = (uint)Math.Max(1500000, Math.Min(12000000, (long)w * h * fps / 3)); }
+            bool wmv = string.Equals(Path.GetExtension(mp4), ".wmv", StringComparison.OrdinalIgnoreCase);      // a small file for blurs: the H.264 encoder refuses very small pictures, the WMV one does not
+            var prof = wmv ? MediaEncodingProfile.CreateWmv(VideoEncodingQuality.HD720p) : MediaEncodingProfile.CreateMp4(VideoEncodingQuality.HD720p);
+            if (w > 0 && h > 0) { prof.Video.Width = (uint)(w & ~1); prof.Video.Height = (uint)(h & ~1); prof.Video.Bitrate = (uint)Math.Max(wmv ? 400000 : 1500000, Math.Min(12000000, (long)w * h * fps / 3)); }
             prof.Video.FrameRate.Numerator = (uint)fps; prof.Video.FrameRate.Denominator = 1;
-            var op = comp.RenderToFileAsync(outFile, MediaTrimmingPreference.Fast, prof);
+            var op = comp.RenderToFileAsync(outFile, precise ? MediaTrimmingPreference.Precise : MediaTrimmingPreference.Fast, prof);
             Winrt.Wait(op, progress);
             var res = op.GetResults();
             if (res != TranscodeFailureReason.None) { error = "Windows could not encode the video (" + res + ")."; return false; }
@@ -289,51 +529,65 @@ namespace SnapLite
     // ------------------------------------------------------------------ recording UI
     class FrameForm : Form
     {
-        public FrameForm(Rectangle area)
+        readonly Color tone;      // red while recording; the accent while counting down (red means live)
+        public FrameForm(Rectangle area, Color? tone = null)
         {
+            this.tone = tone ?? Theme.Mark;
             FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true; StartPosition = FormStartPosition.Manual;
             int b = Dpi.S(3); Bounds = new Rectangle(area.X - b, area.Y - b, area.Width + 2 * b, area.Height + 2 * b);
             BackColor = Color.Magenta; TransparencyKey = Color.Magenta; DoubleBuffered = true;
         }
         protected override CreateParams CreateParams { get { var cp = base.CreateParams; cp.ExStyle |= 0x80020 | 0x08000000; return cp; } }   // click-through + no activate
         protected override bool ShowWithoutActivation { get { return true; } }
+        protected override void OnShown(EventArgs e) { base.OnShown(e); Native.ExcludeFromCapture(Handle); }      // never in the video, even where it touches the area
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics; int b = Dpi.S(3);
-            using (var p = new Pen(Theme.Mark, b)) g.DrawRectangle(p, b / 2, b / 2, Width - b, Height - b);
+            using (var p = new Pen(tone, b)) g.DrawRectangle(p, b / 2, b / 2, Width - b, Height - b);
         }
     }
 
+    // The small bar beside the area, used when there is no other monitor for the recording panel. Kept out of the video.
     class RecBar : Form
     {
-        readonly Label time; readonly FlatButton pause, stop; readonly Timer t = new Timer { Interval = 250 }; readonly CheckBox mic; readonly Panel meter;
+        readonly Label time; readonly FlatButton pause, stop; readonly Timer t = new Timer { Interval = 250 }; readonly CheckBox mic; readonly Panel meter, dot;
         public RecBar(Rectangle area, bool gif)
         {
             FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true; StartPosition = FormStartPosition.Manual; BackColor = Theme.Ink;
-            Size = Dpi.S(gif ? 330 : 440, 54);
+            Size = Dpi.S(gif ? 404 : 524, 54);
             var scr = Screen.FromRectangle(area).WorkingArea;
             int x = Math.Max(scr.Left, Math.Min(scr.Right - Width, area.X + (area.Width - Width) / 2)); int y = area.Bottom + Dpi.S(14); if (y + Height > scr.Bottom) y = Math.Max(scr.Top, area.Top - Height - Dpi.S(14));
+            if (y < area.Bottom && y + Height > area.Top) y = scr.Bottom - Height - Dpi.S(16);      // a full-screen area: the bar sits over it, and is kept out of the video
             Location = new Point(x, y);
-            var dot = new Panel { Location = Dpi.S(14, 19).ToPoint(), Size = Dpi.S(16, 16), BackColor = Theme.Ink }; dot.Paint += delegate(object s, PaintEventArgs e) { e.Graphics.SmoothingMode = SmoothingMode.AntiAlias; using (var b = new SolidBrush(Recorder.Paused ? Theme.Mist : Theme.Mark)) e.Graphics.FillEllipse(b, 0, 0, dot.Width - 1, dot.Height - 1); };
-            time = new Label { Location = new Point(Dpi.S(38), Dpi.S(14)), Size = Dpi.S(92, 26), ForeColor = Color.White, Font = new Font(Theme.LabelFamily, 13f, FontStyle.Bold), Text = "00:00" };
-            pause = new FlatButton("Pause", false) { Location = new Point(Dpi.S(136), Dpi.S(11)), Size = Dpi.S(76, 32), BackColor = Theme.InkSoft, ForeColor = Color.White }; pause.FlatAppearance.BorderColor = Theme.Slate; pause.FlatAppearance.MouseOverBackColor = Theme.Slate;
-            stop = new FlatButton("Stop", true) { Location = new Point(Dpi.S(gif ? 220 : 218), Dpi.S(11)), Size = Dpi.S(88, 32), BackColor = Theme.Mark }; stop.FlatAppearance.BorderColor = Theme.Mark; stop.FlatAppearance.MouseOverBackColor = Color.FromArgb(0xC6, 0x34, 0x1E);
-            pause.Click += delegate { Recorder.TogglePause(); pause.Text = Recorder.Paused ? "Resume" : "Pause"; dot.Invalidate(); };
+            dot = new Panel { Location = Dpi.S(14, 19).ToPoint(), Size = Dpi.S(16, 16), BackColor = Theme.Ink }; dot.Paint += delegate(object s, PaintEventArgs e) { e.Graphics.SmoothingMode = SmoothingMode.AntiAlias; using (var b = new SolidBrush(Recorder.Paused ? Theme.Mist : Theme.Mark)) e.Graphics.FillEllipse(b, 0, 0, dot.Width - 1, dot.Height - 1); };
+            time = new Label { Location = new Point(Dpi.S(38), Dpi.S(14)), Size = Dpi.S(92, 26), ForeColor = Color.White, Font = new Font(Theme.LabelFamily, 13f, FontStyle.Bold), Text = "00:00", AccessibleRole = AccessibleRole.StatusBar };
+            // start again and cancel are small icon buttons (a tooltip says what each does), as on the session bar
+            var tip = new ToolTip { ShowAlways = true };
+            var again = new FlatButton("", false) { Location = new Point(Dpi.S(136), Dpi.S(11)), Size = Dpi.S(36, 32), OnDark = true, Icon = Ic.Reset, AccessibleName = "Start this recording again" };
+            var cancel = new FlatButton("", false) { Location = new Point(Dpi.S(176), Dpi.S(11)), Size = Dpi.S(36, 32), OnDark = true, Icon = Ic.Close, AccessibleName = "Cancel this recording" };
+            tip.SetToolTip(again, "Start again: throw away what was recorded so far"); tip.SetToolTip(cancel, "Cancel: throw this recording away");
+            again.Click += delegate { Recorder.Restart(); }; cancel.Click += delegate { Recorder.Cancel(); };
+            pause = new FlatButton("Pause", false) { Location = new Point(Dpi.S(220), Dpi.S(11)), Size = Dpi.S(84, 32), OnDark = true, Icon = Ic.Pause };
+            stop = new FlatButton("Stop", true) { Location = new Point(Dpi.S(310), Dpi.S(11)), Size = Dpi.S(80, 32), OnDark = true, Tone = Theme.Mark, Icon = Ic.Stop };
+            pause.Click += delegate { Recorder.TogglePause(); };
             stop.Click += delegate { Recorder.Stop(); };
-            Controls.AddRange(new Control[] { dot, time, pause, stop });
+            Controls.AddRange(new Control[] { dot, time, again, cancel, pause, stop });
             if (!gif)
             {
-                mic = new CheckBox { Text = "Mic", Checked = Recorder.MicOn, ForeColor = Color.White, AutoSize = true, Location = new Point(Dpi.S(318), Dpi.S(17)), Enabled = Mic.Available };
+                mic = new CheckBox { Text = "Mic", Checked = Recorder.MicOn, ForeColor = Color.White, AutoSize = true, Location = new Point(Dpi.S(402), Dpi.S(17)), Enabled = Mic.Available };
                 mic.CheckedChanged += delegate { Recorder.MicOn = mic.Checked; };
-                meter = new Panel { Location = new Point(Dpi.S(372), Dpi.S(21)), Size = Dpi.S(54, 10), BackColor = Theme.InkSoft };
+                meter = new Panel { Location = new Point(Dpi.S(456), Dpi.S(21)), Size = Dpi.S(54, 10), BackColor = Theme.InkSoft };
                 meter.Paint += delegate(object s, PaintEventArgs e) { int w = (int)(meter.Width * Math.Min(1.0, Recorder.MicLevel / 12000.0)); using (var b = new SolidBrush(Theme.Ok)) e.Graphics.FillRectangle(b, 0, 0, w, meter.Height); };
                 Controls.Add(mic); Controls.Add(meter);
             }
-            t.Tick += delegate { var el = Recorder.Elapsed; time.Text = ((int)el.TotalMinutes).ToString("00") + ":" + el.Seconds.ToString("00"); if (meter != null) meter.Invalidate(); };
+            t.Tick += delegate { time.Text = Recorder.Clock(Recorder.Elapsed); if (meter != null) meter.Invalidate(); };
             t.Start();
+            Shown += delegate { if (Environment.GetEnvironmentVariable("XLC_SHOW_STATUS") == null) Native.ExcludeFromCapture(Handle); };
             FormClosed += delegate { t.Dispose(); };
         }
+        public void Refresh2() { pause.Text = Recorder.Paused ? "Resume" : "Pause"; pause.Icon = Recorder.Paused ? Ic.Play : Ic.Pause; pause.Invalidate(); dot.Invalidate(); }
         protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams { get { var cp = base.CreateParams; cp.ExStyle |= 0x08000000; return cp; } }   // never takes focus from the app being recorded
         protected override void OnPaint(PaintEventArgs e) { using (var p = new Pen(Theme.InkSoft)) e.Graphics.DrawRectangle(p, 0, 0, Width - 1, Height - 1); }
     }
 
@@ -343,9 +597,22 @@ namespace SnapLite
     {
         public static bool Active, Paused, MicOn = true; public static int MicLevel { get { return mic != null ? mic.Level : 0; } }
         static Thread worker; static volatile bool stopFlag; static Rectangle area; static bool gif; static Mic mic; static SystemAudio sys; static Camera cam; static string tmpSys; public static string Warning = "";
-        static FrameForm frame; static RecBar bar; static Stopwatch clock = new Stopwatch(); static TimeSpan pausedTotal; static DateTime pauseStart;
+        static FrameForm frame; static RecBar bar; static VideoPanel panel; static Stopwatch clock = new Stopwatch(); static TimeSpan pausedTotal; static DateTime pauseStart;
         static string name, dir, tmpAvi, tmpWav; static AviWriter avi; static List<byte[]> gifFrames; static int gw, gh;
         public static TimeSpan Elapsed { get { return clock.Elapsed - pausedTotal - (Paused ? DateTime.Now - pauseStart : TimeSpan.Zero); } }
+        public static string Clock(TimeSpan t) { return t.TotalHours >= 1 ? ((int)t.TotalHours) + ":" + t.Minutes.ToString("00") + ":" + t.Seconds.ToString("00") : ((int)t.TotalMinutes).ToString("00") + ":" + t.Seconds.ToString("00"); }
+        public static bool HasMic { get { return mic != null; } }
+        public static bool IsGif { get { return gif; } }
+        public static Rectangle Area { get { return area; } }
+
+        // Start after the delay set on the Video tab. The countdown shows on what is being recorded (Esc cancels it); false when cancelled.
+        public static bool StartDelayed(Rectangle screenRect, bool asGif)
+        {
+            if (Active) return false;
+            int d = Settings.VidDelay;
+            if (d > 0 && !VideoCountdown.Run(screenRect, d)) { Hub.Toast("Recording cancelled", "The countdown was stopped. Nothing was recorded."); return false; }
+            Start(screenRect, asGif); return true;
+        }
 
         public static void Start(Rectangle screenRect, bool asGif)
         {
@@ -368,7 +635,11 @@ namespace SnapLite
                 cam = null; if (Settings.VidCamera) { var c = new Camera(); if (c.Start()) cam = c; else Warning += c.Error; }
             }
             CursorFx.Start();
-            frame = new FrameForm(area); frame.Show(); bar = new RecBar(area, gif); bar.Show();
+            frame = new FrameForm(area); frame.Show();
+            // the controls go on another monitor when there is one (never one being recorded), like a session's recording panel; otherwise a small bar beside the area
+            Screen other = Screen.AllScreens.Where(sc => !sc.Bounds.IntersectsWith(Rectangle.Inflate(area, -2, -2))).FirstOrDefault();
+            if (other != null) Native.WithDpi(false, delegate { panel = new VideoPanel(other); panel.Show(); });
+            else { bar = new RecBar(area, gif); bar.Show(); }
             Active = true; clock.Restart();
             if (Warning.Length > 0) Hub.Toast("Recording without everything", Warning.Trim());
             worker = new Thread(delegate() { Loop(fps); }) { IsBackground = true }; worker.Start();
@@ -410,20 +681,64 @@ namespace SnapLite
             if (!Active) return; Paused = !Paused;
             if (Paused) { pauseStart = DateTime.Now; if (mic != null) mic.Pause(true); if (sys != null) sys.Pause(true); }
             else { pausedTotal += DateTime.Now - pauseStart; if (mic != null) mic.Pause(false); if (sys != null) sys.Pause(false); }
+            if (bar != null) bar.Refresh2(); if (panel != null) panel.Refresh2();
         }
 
-        public static void Stop()
+        // ends the capture and closes the controls; the frames and the sound are still there, to save or to throw away
+        static void Halt(out bool haveAudio, out bool haveSys)
         {
-            if (!Active) return; Active = false; stopFlag = true;
+            Active = false; stopFlag = true;
             if (Paused) { pausedTotal += DateTime.Now - pauseStart; Paused = false; }
             worker.Join(2000); clock.Stop();
-            if (bar != null) { bar.Close(); bar = null; } if (frame != null) { frame.Close(); frame = null; }
-            CursorFx.Stop(); bool haveAudio = false, haveSys = false;
+            if (bar != null) { bar.Close(); bar = null; } if (panel != null) { panel.Close(); panel = null; } if (frame != null) { frame.Close(); frame = null; }
+            CursorFx.Stop(); haveAudio = false; haveSys = false;
             if (mic != null) { mic.Stop(); haveAudio = mic.HasAudio; mic = null; }
             if (sys != null) { sys.Stop(); haveSys = sys.HasAudio; sys = null; }
             if (cam != null) { cam.Stop(); cam = null; }
-            var scrStop = Hub.Instance; Hub.Toast("Saving your recording", "One moment...");
-            ThreadPool.QueueUserWorkItem(delegate { try { Finish(haveAudio, haveSys); } catch (Exception ex) { Post(delegate { MessageBox.Show("The recording could not be saved: " + ex.Message, "XLCapture"); }); } });
+        }
+        static void Discard()
+        {
+            if (avi != null) { avi.Abort(); avi = null; } gifFrames = null;
+            try { File.Delete(tmpAvi); File.Delete(tmpWav); File.Delete(tmpSys); } catch { }
+        }
+        // Ask before throwing away what was recorded. The recording waits while the question is open, so the question is not in it.
+        static bool AskToDiscard(string title, string text, string okText)
+        {
+            if (Elapsed.TotalSeconds < 3) return true;       // hardly anything to lose
+            bool was = Paused; if (!was) TogglePause();
+            bool yes = Dialogs.ConfirmAction(null, title, text, okText, "Keep recording");
+            if (yes || !Active) return yes;
+            if (!was && Paused) TogglePause();
+            return false;
+        }
+        // Stop and throw the recording away: nothing is saved and the editor does not open.
+        public static void Cancel()
+        {
+            if (!Active) return;
+            if (!AskToDiscard("Cancel this recording?", "The " + Clock(Elapsed) + " recorded so far will be thrown away. Nothing is saved.", "Cancel recording")) return;
+            bool a, b; Halt(out a, out b); Discard();
+            Hub.Toast("Recording cancelled", "Nothing was saved.");
+        }
+        // Throw away what was recorded so far and carry on recording the same area, from 00:00.
+        public static void Restart()
+        {
+            if (!Active) return;
+            if (!AskToDiscard("Start this recording again?", "The " + Clock(Elapsed) + " recorded so far will be thrown away, and the recording starts again from 00:00.", "Start again")) return;
+            var again = area; bool asGif = gif; bool a, b; Halt(out a, out b); Discard();
+            StartDelayed(again, asGif);      // the same delay, so there is time to get ready again
+        }
+
+        // how long each stage takes from Stop (read by the timing check)
+        public static readonly Stopwatch Since = new Stopwatch(); public static readonly List<string> Marks = new List<string>();
+        public static bool Timing;      // only the timing check turns this on
+        public static void Mark(string what) { if (Timing) lock (Marks) Marks.Add(what + " " + Since.ElapsedMilliseconds + " ms"); }
+        public static void Stop()
+        {
+            if (!Active) return;
+            lock (Marks) Marks.Clear(); Since.Restart();
+            bool haveAudio, haveSys; Halt(out haveAudio, out haveSys); Mark("capture ended, microphone and controls closed");
+            if (Settings.VidOpenIn == "editor") EditorForm.ShowVideoSaving();      // the editor is open at once, saying what it is waiting for
+            ThreadPool.QueueUserWorkItem(delegate { try { Finish(haveAudio, haveSys); } catch (Exception ex) { Post(delegate { EditorForm.EndVideoSaving(); MessageBox.Show("The recording could not be saved: " + ex.Message, "XLCapture"); }); } });
         }
         static void Post(Action a) { if (Hub.Instance != null) { try { Hub.Instance.BeginInvoke(a); } catch { } } }
 
@@ -444,78 +759,30 @@ namespace SnapLite
             }
             else
             {
-                avi.Finish();
+                // the microphone's and the system's sound are mixed into the AVI itself, then one conversion (on the graphics card's encoder) makes the MP4
+                string mix = null; long mixBytes = 0;
+                try { var wavs = new List<string>(); if (haveAudio) wavs.Add(tmpWav); if (haveSys) wavs.Add(tmpSys); if (wavs.Count > 0) { mix = tmpAvi + ".pcm"; mixBytes = WavMix.Mix(wavs, mix); if (mixBytes < 4) mix = null; } } catch { mix = null; }
+                avi.Finish(mix, mixBytes); avi = null; Mark("frames and sound written to the AVI");
                 final = Path.Combine(dir, name + ".mp4"); string err;
-                Post(delegate { Hub.Toast("Encoding MP4", "Converting with Windows media tools..."); });
-                var sounds = new List<string>(); if (haveAudio) sounds.Add(tmpWav); if (haveSys) sounds.Add(tmpSys);
-                bool ok = MediaBridge.Mp4(tmpAvi, sounds, final, area.Width, area.Height, 15, null, out err);
+                bool ok = MediaBridge.Fast(tmpAvi, final, area.Width, area.Height, 15, mix != null, out err); Mark("MP4 converted (graphics card encoder: " + ok + ")");
+                if (!ok) { Post(delegate { EditorForm.SavingText("Saving your recording... this takes a little longer on this PC"); }); ok = MediaBridge.Mp4(tmpAvi, null, final, area.Width, area.Height, 15, delegate(double pc) { Post(delegate { EditorForm.SavingText("Saving your recording... " + (int)pc + "%"); }); }, out err); Mark("MP4 converted (composer: " + ok + ")"); }
                 if (!ok)
                 {
                     // fall back to keeping the AVI so nothing is lost
                     final = Path.Combine(dir, name + ".avi"); File.Copy(tmpAvi, final, true);
                     Post(delegate { Hub.Toast("Saved as AVI", "MP4 encoding failed: " + err + " The AVI plays in most players."); });
                 }
-                try { File.Delete(tmpAvi); File.Delete(tmpWav); File.Delete(tmpSys); } catch { }
+                try { File.Delete(tmpAvi); File.Delete(tmpWav); File.Delete(tmpSys); if (mix != null) File.Delete(mix); } catch { }
             }
             LibraryStore.Touch(final);
             string saved = final;
             Post(delegate
             {
-                Hub.Instance.RefreshRecent();
+                Mark("editor asked to open it"); Hub.Instance.RefreshRecent();
                 if (Settings.VidOpenIn == "player") { try { Process.Start(saved); } catch { } }
                 else if (Settings.VidOpenIn == "folder") Process.Start("explorer.exe", "/select,\"" + saved + "\"");
-                else { EditorForm.ShowEditor(); new VideoDone(saved).Show(); }
+                else EditorForm.ShowVideo(saved);      // straight into the editor, ready to play and trim
             });
-        }
-    }
-
-    class VideoDone : DpiForm
-    {
-        public VideoDone(string path)
-        {
-            DesignPixels = true;
-            Text = "Recording saved"; Icon = AppIcon.Get(); BackColor = Theme.Sheet; ForeColor = Theme.Ink; Font = Theme.Body(9f); FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
-            StartPosition = FormStartPosition.CenterScreen; AutoScaleDimensions = new SizeF(96f, 96f); AutoScaleMode = AutoScaleMode.Dpi; ClientSize = new Size(480, 190); TopMost = true;
-            long kb = new FileInfo(path).Length / 1024;
-            Controls.Add(new Label { Text = Path.GetFileName(path), Location = new Point(18, 16), Size = new Size(444, 24), Font = Theme.BodyBold(11f) });
-            Controls.Add(new Label { Text = (kb > 2048 ? (kb / 1024) + " MB" : kb + " KB") + " in " + Path.GetDirectoryName(path), Location = new Point(18, 44), Size = new Size(444, 36), ForeColor = Theme.Slate });
-            var play = new FlatButton("Play", true) { Location = new Point(18, 108), Size = new Size(84, 36) }; play.Click += delegate { try { Process.Start(path); } catch { } };
-            var trim = new FlatButton("Trim...", false) { Location = new Point(110, 108), Size = new Size(84, 36), Enabled = !path.EndsWith(".gif", StringComparison.OrdinalIgnoreCase) }; trim.Click += delegate { new TrimForm(path).ShowDialog(this); };
-            var folder = new FlatButton("Show in folder", false) { Location = new Point(202, 108), Size = new Size(118, 36) }; folder.Click += delegate { Process.Start("explorer.exe", "/select,\"" + path + "\""); };
-            var done = new FlatButton("Done", false) { Location = new Point(378, 108), Size = new Size(84, 36), DialogResult = DialogResult.Cancel };
-            Controls.AddRange(new Control[] { play, trim, folder, done }); CancelButton = done;
-        }
-    }
-
-    class TrimForm : DpiForm
-    {
-        readonly string path; TimeSpan dur; readonly NumericUpDown from, to; readonly Label info;
-        public TrimForm(string p)
-        {
-            DesignPixels = true;
-            path = p; Text = "Trim video"; Icon = AppIcon.Get(); BackColor = Theme.Sheet; ForeColor = Theme.Ink; Font = Theme.Body(9f); FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
-            StartPosition = FormStartPosition.CenterParent; AutoScaleDimensions = new SizeF(96f, 96f); AutoScaleMode = AutoScaleMode.Dpi; ClientSize = new Size(420, 230);
-            try { dur = MediaBridge.Duration(p); } catch (Exception ex) { dur = TimeSpan.Zero; MessageBox.Show("Could not read this video: " + ex.Message); }
-            info = new Label { Text = "Length " + dur.TotalSeconds.ToString("0.0") + " seconds. Choose the part to keep.", Location = new Point(18, 16), Size = new Size(384, 22), ForeColor = Theme.Slate };
-            Controls.Add(info);
-            Controls.Add(new Label { Text = "Start (seconds)", Location = new Point(18, 56), AutoSize = true, ForeColor = Theme.Slate }); Controls.Add(new Label { Text = "End (seconds)", Location = new Point(18, 96), AutoSize = true, ForeColor = Theme.Slate });
-            from = new NumericUpDown { DecimalPlaces = 1, Minimum = 0, Maximum = Math.Max(1, (decimal)dur.TotalSeconds), Increment = 0.5m, Location = new Point(150, 52), Width = 100 };
-            to = new NumericUpDown { DecimalPlaces = 1, Minimum = 0, Maximum = Math.Max(1, (decimal)dur.TotalSeconds), Value = Math.Max(1, (decimal)dur.TotalSeconds), Increment = 0.5m, Location = new Point(150, 92), Width = 100 };
-            Controls.Add(from); Controls.Add(to);
-            var go = new FlatButton("Save trimmed copy", true) { Location = new Point(138, 168), Size = new Size(182, 36) };
-            var cancel = new FlatButton("Cancel", false) { Location = new Point(328, 168), Size = new Size(76, 36), DialogResult = DialogResult.Cancel };
-            go.Click += delegate
-            {
-                if (to.Value - from.Value < 0.3m) { MessageBox.Show(this, "The end must be later than the start."); return; }
-                string dst = Path.Combine(Path.GetDirectoryName(path), Path.GetFileNameWithoutExtension(path) + " (trimmed).mp4"); string err;
-                Cursor = Cursors.WaitCursor; go.Enabled = false; info.Text = "Encoding...";
-                var f = (double)from.Value; var t = (double)to.Value; bool ok = false;
-                var th = new Thread(delegate() { ok = MediaBridge.Trim(path, dst, TimeSpan.FromSeconds(f), TimeSpan.FromSeconds(t), null, out err); }); th.Start();
-                while (th.IsAlive) { Application.DoEvents(); Thread.Sleep(40); }
-                Cursor = Cursors.Default;
-                if (ok) { LibraryStore.Touch(dst); if (Hub.Instance != null) Hub.Instance.RefreshRecent(); MessageBox.Show(this, "Saved " + dst); Close(); } else { go.Enabled = true; info.Text = "Could not trim this video."; }
-            };
-            Controls.AddRange(new Control[] { go, cancel }); CancelButton = cancel;
         }
     }
 }

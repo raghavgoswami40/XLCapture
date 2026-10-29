@@ -159,8 +159,7 @@ namespace SnapLite
             }
             else
             {
-                if (VidExt.Contains(Path.GetExtension(path).ToLowerInvariant())) { using (var b = new SolidBrush(Theme.Ink)) g.FillRectangle(b, area); Icons.Draw(g, Ic.Record, new RectangleF(area.X + area.Width / 2 - 20, area.Y + area.Height / 2 - 20, 40, 40), Color.White); }
-                else Queue(path);
+                Queue(path);
             }
             var en = LibraryStore.Get(path);
             using (var f = Theme.Body(8.5f)) using (var b = new SolidBrush(Theme.Ink))
@@ -181,13 +180,14 @@ namespace SnapLite
                 Bitmap th = null;
                 try
                 {
-                    Bitmap src = path.EndsWith(Project.Ext, StringComparison.OrdinalIgnoreCase) ? Project.ReadPreview(path) : SessionDoc.IsSessionFile(path) ? SessionDoc.ReadThumbnail(path, 400) : LoadSafe(path);
+                    Bitmap src = VidExt.Contains(Path.GetExtension(path).ToLowerInvariant()) ? FirstFrame(path) : path.EndsWith(Project.Ext, StringComparison.OrdinalIgnoreCase) ? Project.ReadPreview(path) : SessionDoc.IsSessionFile(path) ? SessionDoc.ReadThumbnail(path, 400) : LoadSafe(path);
                     if (src != null) { float k = Math.Min(1f, 360f / Math.Max(src.Width, src.Height)); th = k < 1 ? Effects.Resize(src, Math.Max(1, (int)(src.Width * k)), Math.Max(1, (int)(src.Height * k))) : src; if (!ReferenceEquals(th, src)) src.Dispose(); }
                 }
                 catch { }
                 try { BeginInvoke((Action)delegate { thumbs[path] = th; loading.Remove(path); list.Invalidate(); }); } catch { }
             });
         }
+        static Bitmap FirstFrame(string p) { try { return MediaBridge.Frame(p, TimeSpan.Zero); } catch { return null; } }      // a video shows its first picture
         static Bitmap LoadSafe(string p)
         {
             try { using (var fs = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) using (var im = Image.FromStream(fs, false, false)) return new Bitmap(im); } catch { return null; }
@@ -199,7 +199,7 @@ namespace SnapLite
             foreach (var p in Selected())
             {
                 var ext = Path.GetExtension(p).ToLowerInvariant();
-                if (VidExt.Contains(ext)) { try { System.Diagnostics.Process.Start(p); } catch { } continue; }
+                if (VidExt.Contains(ext)) { EditorForm.ShowVideo(p); continue; }
                 if (SessionDoc.IsSessionExt(ext)) { EditorForm.ShowSession(p); continue; }
                 try { EditorForm.Show(EditorForm.LoadAny(p)); if (OpenRequested != null) OpenRequested(p); } catch (Exception ex) { MessageBox.Show(this, "Could not open " + Path.GetFileName(p) + ": " + ex.Message); }
             }

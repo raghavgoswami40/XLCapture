@@ -46,6 +46,8 @@ namespace SnapLite
         public event Action<Color, bool> ColorPicked;
         public event Action<string> Message;
         public event Action<Obj> EditText;
+        public bool ReadOnly;                    // showing only (a video that is not being drawn on): nothing can be drawn or moved, and a click is reported
+        public event Action PlainClick;
 
         // interaction state
         Obj cur;                        // object being drawn
@@ -89,6 +91,8 @@ namespace SnapLite
             if (ZoomChanged != null) ZoomChanged(this, EventArgs.Empty);
         }
         public void SetZoom(float z) { SetZoom(z, null); }
+        public void RefreshSize() { UpdateSize(); Invalidate(); }
+        public void ClearSelection() { Sel.Clear(); RaiseSel(); Invalidate(); }      // the picture changed size (another video)
         void UpdateSize()
         {
             Size = new Size((int)Math.Ceiling(Doc.Width * zoom) + Margin * 2, (int)Math.Ceiling(Doc.Height * zoom) + Margin * 2);
@@ -138,7 +142,7 @@ namespace SnapLite
             g.PixelOffsetMode = PixelOffsetMode.Half;
             g.InterpolationMode = zoom < 1 ? InterpolationMode.HighQualityBicubic : InterpolationMode.NearestNeighbor;
             g.DrawImage(Doc.Base, 0, 0, Doc.Width, Doc.Height);
-            foreach (var o in Doc.Objs) o.Render(g, Doc.Base);
+            foreach (var o in Doc.Objs) if (o.ShownAt(Doc.Time)) o.Render(g, Doc.Base);
             if (cur != null) cur.Render(g, Doc.Base);
             g.Restore(st);
 
@@ -278,7 +282,7 @@ namespace SnapLite
         // ------------------------------------------------------------ hit testing
         Obj TopHit(PointF p)
         {
-            for (int i = Doc.Objs.Count - 1; i >= 0; i--) { var o = Doc.Objs[i]; if (!o.Locked && o.HitTest(p)) return o; }
+            for (int i = Doc.Objs.Count - 1; i >= 0; i--) { var o = Doc.Objs[i]; if (!o.Locked && o.ShownAt(Doc.Time) && o.HitTest(p)) return o; }
             return null;
         }
         // returns handle index (0-7 resize, 8 rotate, 9 callout tip, 10/11 line ends) or -1
@@ -310,6 +314,7 @@ namespace SnapLite
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
+            if (ReadOnly) { downPlain = e.Button == MouseButtons.Left; return; }
             Focus();
             if (e.Button == MouseButtons.Middle || (e.Button == MouseButtons.Left && spaceDown)) { panning = true; panStart = e.Location; Cursor = Cursors.SizeAll; return; }
             if (e.Button != MouseButtons.Left) return;
@@ -438,6 +443,7 @@ namespace SnapLite
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            if (ReadOnly) { Cursor = Theme.Hand; return; }
             if (panning)
             {
                 var sc = Parent as ScrollableControl;
@@ -634,9 +640,11 @@ namespace SnapLite
         }
         public void CancelCrop() { hasCrop = false; Invalidate(); }
 
+        bool downPlain;
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            if (ReadOnly) { if (downPlain && PlainClick != null) PlainClick(); downPlain = false; return; }
             if (panning) { panning = false; Cursor = ActiveTool == Tool.Select ? Cursors.Default : Cursors.Cross; return; }
             if (!dragging) return;
             dragging = false; guidesX.Clear(); guidesY.Clear();
@@ -675,7 +683,7 @@ namespace SnapLite
                 if (handle == -2 && marquee.HasValue)
                 {
                     var m = marquee.Value; marquee = null;
-                    Sel = Doc.Objs.Where(o => !o.Locked && m.IntersectsWith(o.Bounds())).ToList(); RaiseSel(); Invalidate();
+                    Sel = Doc.Objs.Where(o => !o.Locked && o.ShownAt(Doc.Time) && m.IntersectsWith(o.Bounds())).ToList(); RaiseSel(); Invalidate();
                 }
                 else if (!moved && handle == -1)
                 {
@@ -743,6 +751,7 @@ namespace SnapLite
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
+            if (ReadOnly) return;
             if (e.KeyCode == Keys.Space) { spaceDown = true; Cursor = Theme.Hand; e.Handled = true; return; }
             if (e.KeyCode == Keys.Enter && hasCrop) { ApplyCrop(); e.Handled = true; return; }
             if (e.KeyCode == Keys.Escape) { hasCrop = false; cutting = false; ClearRasterSelection(); Sel.Clear(); RaiseSel(); Invalidate(); e.Handled = true; return; }
@@ -770,8 +779,8 @@ namespace SnapLite
             if (Sel.Count == 0) return;
             Doc.Checkpoint(); foreach (var o in Sel) Doc.Objs.Remove(o); Sel.Clear(); Doc.Raise(); RaiseSel();
         }
-        public void SelectWhere(Func<Obj, bool> pred) { SetTool(Tool.Select); Sel = Doc.Objs.Where(o => !o.Locked && pred(o)).ToList(); RaiseSel(); Invalidate(); }
-        public void SelectAll() { SetTool(Tool.Select); Sel = Doc.Objs.Where(o => !o.Locked).ToList(); RaiseSel(); Invalidate(); }
+        public void SelectWhere(Func<Obj, bool> pred) { SetTool(Tool.Select); Sel = Doc.Objs.Where(o => !o.Locked && o.ShownAt(Doc.Time) && pred(o)).ToList(); RaiseSel(); Invalidate(); }
+        public void SelectAll() { SetTool(Tool.Select); Sel = Doc.Objs.Where(o => !o.Locked && o.ShownAt(Doc.Time)).ToList(); RaiseSel(); Invalidate(); }
         public void Duplicate()
         {
             if (Sel.Count == 0) return;

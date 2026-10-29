@@ -624,7 +624,7 @@ namespace SnapLite
 
                 if (mode == CapMode.Text) { TextGrab(shot, pick.Rect); return null; }
                 var vs = SystemInformation.VirtualScreen; var screenRect = pick.Rect; screenRect.Offset(vs.X, vs.Y);
-                if (mode == CapMode.Video || mode == CapMode.Gif) { Recorder.Start(screenRect, mode == CapMode.Gif); return null; }
+                if (mode == CapMode.Video || mode == CapMode.Gif) { Recorder.StartDelayed(screenRect, mode == CapMode.Gif); return null; }
                 if (mode == CapMode.Scroll || mode == CapMode.ScrollH) return ScrollDoc(screenRect, mode == CapMode.ScrollH);
                 return Make(shot, pick, mode);
             }
@@ -746,7 +746,7 @@ namespace SnapLite
                 using (var ov = new PickOverlay(shot, overlayMode == CapMode.Window ? CapMode.Window : (gif ? CapMode.Gif : CapMode.Video))) { ov.ShowDialog(); pick = ov.Result; }
                 if (pick.Cancel) return;
                 var vs = SystemInformation.VirtualScreen; var r = pick.Rect; r.Offset(vs.X, vs.Y);
-                Recorder.Start(r, gif);
+                Recorder.StartDelayed(r, gif);
             }
             finally { shot.Dispose(); if (Hub.Instance != null) Hub.Instance.ShowAfterCapture(); }
         }

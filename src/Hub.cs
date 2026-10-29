@@ -304,6 +304,9 @@ namespace SnapLite
                 RowLabel("Format", Dpi.S(20), 1, 92); RowCombo(1, new[] { "MP4 video", "Animated GIF" }, Settings.VidFormat == "gif" ? 1 : 0, delegate(int i) { Settings.VidFormat = i == 1 ? "gif" : "mp4"; });
                 string[] openKeys = { "editor", "player", "folder" };
                 RowLabel("Open in", Dpi.S(20), 2, 92); RowCombo(2, new[] { "XLCapture Editor", "Default video player", "Folder only" }, Math.Max(0, Array.IndexOf(openKeys, Settings.VidOpenIn)), delegate(int i) { Settings.VidOpenIn = openKeys[i]; });
+                int[] delays = { 0, 3, 5, 10, 15, 30 };
+                var dl = RowLabel("Delay", Dpi.S(20), 3, 92); var dc = RowCombo(3, new[] { "No delay", "3 seconds", "5 seconds", "10 seconds", "15 seconds", "30 seconds" }, Math.Max(0, Array.IndexOf(delays, Settings.VidDelay)), delegate(int i) { Settings.VidDelay = delays[i]; });
+                dc.AccessibleName = "Delay before the recording starts"; tips.SetToolTip(dc, "Time from choosing what to record until the recording starts. A countdown shows on what is being recorded; Esc cancels it."); tips.SetToolTip(dl, tips.GetToolTip(dc));
                 bool camOk = Camera.Available;
                 var cam = RowToggle(0, "Camera", Settings.VidCamera && camOk, delegate(bool b) { Settings.VidCamera = b; }, camOk ? null : "No camera was found");
                 if (camOk) tips.SetToolTip(cam, "Show your webcam in the bottom-right corner of the recording");
@@ -372,7 +375,7 @@ namespace SnapLite
         }
         void ResetTab()
         {
-            if (Settings.CapTab == "video") { Settings.VidSel = "region"; Settings.VidFormat = "mp4"; Settings.VidOpenIn = "editor"; Settings.VidCursor = true; Settings.MicOn = true; }
+            if (Settings.CapTab == "video") { Settings.VidSel = "region"; Settings.VidFormat = "mp4"; Settings.VidOpenIn = "editor"; Settings.VidCursor = true; Settings.MicOn = true; Settings.VidDelay = 0; }
             else { Settings.ImgSel = "region"; Settings.ImgEffect = "none"; Settings.ImgShare = "none"; Settings.PreviewInEditor = true; Settings.CopyToClip = false; Settings.ShowCursor = true; Settings.DelayOn = false; }
             Settings.Save(); BuildCard();
         }
@@ -385,13 +388,13 @@ namespace SnapLite
             ClientSize = new Size(ClientSize.Width, Dpi.S(presetsOpen ? BaseH + PresetH : BaseH));
             LockHeight();
         }
-        static readonly string[] PresetKeys = { "tab", "imgsel", "imgfx", "imgshare", "preview", "clip", "cursor", "delayon", "delay", "vidsel", "vidfmt", "vidopen", "vidcursor", "mic" };
+        static readonly string[] PresetKeys = { "tab", "imgsel", "imgfx", "imgshare", "preview", "clip", "cursor", "delayon", "delay", "viddelay", "vidsel", "vidfmt", "vidopen", "vidcursor", "mic" };
         static Dictionary<string, string> Snapshot()
         {
             return new Dictionary<string, string> {
                 { "tab", Settings.CapTab }, { "imgsel", Settings.ImgSel }, { "imgfx", Settings.ImgEffect }, { "imgshare", Settings.ImgShare },
                 { "preview", Settings.PreviewInEditor ? "1" : "0" }, { "clip", Settings.CopyToClip ? "1" : "0" }, { "cursor", Settings.ShowCursor ? "1" : "0" },
-                { "delayon", Settings.DelayOn ? "1" : "0" }, { "delay", Settings.DelaySec.ToString() }, { "vidsel", Settings.VidSel }, { "vidfmt", Settings.VidFormat },
+                { "delayon", Settings.DelayOn ? "1" : "0" }, { "delay", Settings.DelaySec.ToString() }, { "viddelay", Settings.VidDelay.ToString() }, { "vidsel", Settings.VidSel }, { "vidfmt", Settings.VidFormat },
                 { "vidopen", Settings.VidOpenIn }, { "vidcursor", Settings.VidCursor ? "1" : "0" }, { "mic", Settings.MicOn ? "1" : "0" } };
         }
         void ApplyPreset(Profile p)
@@ -400,6 +403,7 @@ namespace SnapLite
             Settings.ImgSel = g("imgsel", "region"); Settings.ImgEffect = g("imgfx", "none"); Settings.ImgShare = g("imgshare", "none");
             Settings.PreviewInEditor = g("preview", "1") == "1"; Settings.CopyToClip = g("clip", "0") == "1"; Settings.ShowCursor = g("cursor", "1") == "1";
             Settings.DelayOn = g("delayon", "0") == "1"; int dl; if (int.TryParse(g("delay", "0"), out dl)) Settings.DelaySec = dl;
+            int vdl; Settings.VidDelay = int.TryParse(g("viddelay", "0"), out vdl) ? Math.Max(0, Math.Min(60, vdl)) : 0;
             Settings.VidSel = g("vidsel", "region"); Settings.VidFormat = g("vidfmt", "mp4"); Settings.VidOpenIn = g("vidopen", "editor");
             Settings.VidCursor = g("vidcursor", "1") == "1"; Settings.MicOn = g("mic", "1") == "1";
             Settings.Save(); SetTab(g("tab", "image"));
@@ -574,9 +578,9 @@ namespace SnapLite
                 bool gif = Settings.VidFormat == "gif";
                 Delayed(delegate
                 {
-                    if (Settings.VidSel == "full") { var scr = Screen.FromPoint(Cursor.Position).Bounds; Recorder.Start(scr, gif); }
+                    if (Settings.VidSel == "full") { var scr = Screen.FromPoint(Cursor.Position).Bounds; Recorder.StartDelayed(scr, gif); }
                     else Capturer.RecordPicked(Settings.VidSel == "window" ? CapMode.Window : CapMode.Region, gif);
-                });
+                }, false);
                 return;
             }
             Begin(Settings.CapTab == "aio" ? Modes.All[0] : Modes.ByKey(Settings.ImgSel));
@@ -693,13 +697,13 @@ namespace SnapLite
             if (SessionRecorder.Active) return;
             if (Recorder.Active) { Recorder.Stop(); return; }
             if (busy) return;
-            Delayed(delegate { Run(m); });
+            Delayed(delegate { Run(m); }, m.Mode != CapMode.Video && m.Mode != CapMode.Gif);      // a video has its own delay, counted down on what is recorded
         }
-        void Delayed(Action a)
+        void Delayed(Action a, bool withDelay = true)
         {
             busy = true;
             Action go = delegate { BeginInvoke((Action)delegate { try { Native.WithDpi(true, a); } finally { busy = false; } }); };      // the capture window is system-DPI aware; capturing needs real pixels
-            int d = Settings.DelayOn ? Math.Max(1, Settings.DelaySec) : 0;
+            int d = withDelay && Settings.DelayOn ? Math.Max(1, Settings.DelaySec) : 0;
             if (d <= 0) { go(); return; }
             var cd = new CountdownForm(d, go); cd.Show();
         }

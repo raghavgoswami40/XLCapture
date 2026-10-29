@@ -12,7 +12,8 @@ namespace SnapLite
         Crop, Cut, SelectRect, Move, Undo, Redo, Copy, Save, Open, Capture, Library, Share, ZoomIn, ZoomOut, Fit,
         Settings, Trash, Record, Image, Effects, Ocr, Check, Close, Plus, Folder, Print, Stop, Pause, Clock, Star,
         Heart, Question, Exclaim, Info, Warning, Bug, Flag, Pin, Bulb, Cursor, Eraser, Wand, Lasso, Order, Layers,
-        Camera, Video, Gear, Reset, EditBox, Chevron, Mic, Speaker, Webcam, Draw, AllInOne, Tag, Recent, Create, Dropper, Grid, Session, Bot, Prev
+        Camera, Video, Gear, Reset, EditBox, Chevron, Mic, Speaker, Webcam, Draw, AllInOne, Tag, Recent, Create, Dropper, Grid, Session, Bot, Prev,
+        Play, Next, SkipStart, SkipEnd, Mute, AddVideo
     }
 
     static class Icons
@@ -160,6 +161,12 @@ namespace SnapLite
                 case Ic.EditBox: Lines(g, p, 12, 4.5f, 4.5f, 4.5f, 4.5f, 19.5f, 19.5f, 19.5f, 19.5f, 12); Poly(g, p, 10, 14, 10.5f, 11, 18, 3.5f, 20.5f, 6, 13, 13.5f); break;
                 case Ic.Chevron: Lines(g, p, 9, 5, 16, 12, 9, 19); break;
                 case Ic.Prev: Lines(g, p, 15, 5, 8, 12, 15, 19); break;
+                case Ic.Next: Lines(g, p, 9, 5, 16, 12, 9, 19); break;
+                case Ic.Play: g.FillPolygon(f, new[] { new PointF(7.5f, 5), new PointF(19, 12), new PointF(7.5f, 19) }); break;
+                case Ic.SkipStart: L(g, p, 6, 6, 6, 18); g.FillPolygon(f, new[] { new PointF(18, 6), new PointF(8.5f, 12), new PointF(18, 18) }); break;
+                case Ic.SkipEnd: L(g, p, 18, 6, 18, 18); g.FillPolygon(f, new[] { new PointF(6, 6), new PointF(15.5f, 12), new PointF(6, 18) }); break;
+                case Ic.AddVideo: g.DrawRectangle(p, 3.5f, 5.5f, 17, 13); for (int sy = 0; sy < 3; sy++) { g.FillRectangle(f, 5.2f, 7.6f + sy * 3.6f, 1.8f, 1.8f); g.FillRectangle(f, 17f, 7.6f + sy * 3.6f, 1.8f, 1.8f); } L(g, p, 12, 8.8f, 12, 15.2f); L(g, p, 8.8f, 12, 15.2f, 12); break;
+                case Ic.Mute: Poly(g, p, 4, 9, 8, 9, 13, 5, 13, 19, 8, 15, 4, 15); L(g, p, 15.5f, 9.5f, 20.5f, 14.5f); L(g, p, 20.5f, 9.5f, 15.5f, 14.5f); break;
                 case Ic.Mic: using (var gp = Theme.RoundRect(new RectangleF(9, 3.5f, 6, 11), 3)) g.DrawPath(p, gp); g.DrawArc(p, 5.5f, 6, 13, 12, 0, 180); L(g, p, 12, 18, 12, 21); break;
                 case Ic.Speaker: Poly(g, p, 4, 9, 8, 9, 13, 5, 13, 19, 8, 15, 4, 15); g.DrawArc(p, 11, 8, 6, 8, -60, 120); g.DrawArc(p, 11, 5, 10, 14, -60, 120); break;
                 case Ic.Webcam: g.DrawEllipse(p, 6, 3.5f, 12, 12); g.DrawEllipse(p, 10, 7.5f, 4, 4); Lines(g, p, 8, 15, 6, 20.5f, 18, 20.5f, 16, 15); break;

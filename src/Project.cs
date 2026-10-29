@@ -32,6 +32,7 @@ namespace SnapLite
         public static string ImgSel = "region", ImgEffect = "none", ImgShare = "none";
         public static bool PreviewInEditor = true, CopyToClip = false, DelayOn = false;
         public static string VidSel = "region", VidFormat = "mp4", VidOpenIn = "editor";
+        public static int VidDelay = 0;                  // seconds between choosing what to record and the recording starting (0: none)
         public static bool VidCursor = true, MicOn = true;
         public static bool VidHighlight = false, VidClick = true, VidCamera = false, VidSysAudio = false;      // cursor highlight, click animation, webcam overlay, system sound
         public static Color VidHighlightColor = ColorTranslator.FromHtml("#E2F200"), VidClickColor = ColorTranslator.FromHtml("#9A9A9A");
@@ -63,7 +64,7 @@ namespace SnapLite
                         case "auto": AutoAction = v; break;
                         case "tab": CapTab = v; break; case "imgsel": ImgSel = v; break; case "imgfx": ImgEffect = v; break; case "imgshare": ImgShare = v; break;
                         case "preview": PreviewInEditor = v == "1"; break; case "clip": CopyToClip = v == "1"; break; case "delayon": DelayOn = v == "1"; break;
-                        case "vidsel": VidSel = v; break; case "vidfmt": VidFormat = v; break; case "vidopen": VidOpenIn = v; break;
+                        case "viddelay": { int vd; if (int.TryParse(v, out vd)) VidDelay = Math.Max(0, Math.Min(60, vd)); } break; case "vidsel": VidSel = v; break; case "vidfmt": VidFormat = v; break; case "vidopen": VidOpenIn = v; break;
                         case "vidcursor": VidCursor = v == "1"; break; case "mic": MicOn = v == "1"; break; case "qtheme": QuickTheme = v; break;
                         case "askdelete": AskDelete = v != "0"; break;
                         case "lookdefault": DefaultLookPreset = v; break;
@@ -88,7 +89,7 @@ namespace SnapLite
                 sb.AppendLine("ftpurl=" + FtpUrl); sb.AppendLine("ftpuser=" + FtpUser); sb.AppendLine("fixedw=" + FixedW); sb.AppendLine("fixedh=" + FixedH); sb.AppendLine("auto=" + AutoAction);
                 sb.AppendLine("tab=" + CapTab); sb.AppendLine("imgsel=" + ImgSel); sb.AppendLine("imgfx=" + ImgEffect); sb.AppendLine("imgshare=" + ImgShare);
                 sb.AppendLine("preview=" + (PreviewInEditor ? 1 : 0)); sb.AppendLine("clip=" + (CopyToClip ? 1 : 0)); sb.AppendLine("delayon=" + (DelayOn ? 1 : 0));
-                sb.AppendLine("vidsel=" + VidSel); sb.AppendLine("vidfmt=" + VidFormat); sb.AppendLine("vidopen=" + VidOpenIn);
+                sb.AppendLine("viddelay=" + VidDelay); sb.AppendLine("vidsel=" + VidSel); sb.AppendLine("vidfmt=" + VidFormat); sb.AppendLine("vidopen=" + VidOpenIn);
                 sb.AppendLine("vidcursor=" + (VidCursor ? 1 : 0)); sb.AppendLine("mic=" + (MicOn ? 1 : 0)); sb.AppendLine("qtheme=" + QuickTheme);
                 sb.AppendLine("sestarget=" + SesTarget); sb.AppendLine("sesopen=" + SesOpenIn); sb.AppendLine("sestyping=" + (SesTyping ? 1 : 0)); sb.AppendLine("sesscroll=" + (SesScroll ? 1 : 0));
                 sb.AppendLine("sesprocfile=" + SesProcFile); sb.AppendLine("sesproccode=" + SesProcCode); sb.AppendLine("sesproctitle=" + SesProcTitle); sb.AppendLine("slidetemplate=" + SlideTemplate); sb.AppendLine("slideexisting=" + SlideExisting);
@@ -231,7 +232,7 @@ namespace SnapLite
 
         void OpenFile()
         {
-            using (var d = new OpenFileDialog { InitialDirectory = Settings.Folder, Filter = "Pictures, projects and shared sessions|*.snapl;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.xlsession|All files|*.*" })
+            using (var d = new OpenFileDialog { InitialDirectory = Settings.Folder, Filter = "Pictures, videos, projects and shared sessions|*.snapl;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.mp4;*.avi;*.xlsession|All files|*.*" })
             {
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 if (d.FileName.EndsWith(SessionDoc.ShareExt, StringComparison.OrdinalIgnoreCase))        // a session shared with you: kept in the sessions folder, still encrypted
@@ -247,6 +248,7 @@ namespace SnapLite
                     catch (Exception ex) { MessageBox.Show(this, ex.Message, "Open shared session"); }
                     return;
                 }
+                if (d.FileName.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) || d.FileName.EndsWith(".avi", StringComparison.OrdinalIgnoreCase)) { OpenVideo(d.FileName); return; }
                 try { Show(LoadAny(d.FileName)); } catch (Exception ex) { MessageBox.Show(this, "Could not open that file: " + ex.Message, "Open"); }
             }
         }

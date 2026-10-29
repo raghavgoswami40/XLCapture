@@ -59,6 +59,11 @@ namespace SnapLite
             if (args.Length >= 1 && args[0] == "--picker-shot") return DevChecks.PickerShot(args);
             if (args.Length >= 1 && args[0] == "--session-shot") return DevChecks.SessionShot(args);
             if (args.Length >= 1 && args[0] == "--video-test") return DevChecks.VideoTest(args);
+            if (args.Length >= 1 && args[0] == "--cut-probe") return DevChecks.CutProbe(args);
+            if (args.Length >= 1 && args[0] == "--blur-text-test") return DevChecks.BlurTextTest(args);
+            if (args.Length >= 1 && args[0] == "--pump-probe") return DevChecks.PumpProbe(args);
+            if (args.Length >= 1 && args[0] == "--video-timing-test") return DevChecks.VideoTimingTest(args);
+            if (args.Length >= 1 && args[0] == "--video-editor-test") return DevChecks.VideoEditorTest(args);
             if (args.Length >= 1 && args[0] == "--stitch-test") return DevChecks.StitchTest(args);
             if (args.Length >= 1 && args[0] == "--proc-test") return DevChecks.ProcTest(args);
             if (args.Length >= 1 && args[0] == "--editor-test") return DevChecks.EditorTest(args);
@@ -83,7 +88,7 @@ namespace SnapLite
                 bool tray = args.Contains("--tray");
                 var files = args.Where(a => File.Exists(a)).ToList();
                 if (!tray) Native.WithDpi(false, delegate { hub.Show(); });
-                foreach (var f in files) { try { EditorForm.Show(EditorForm.LoadAny(f)); } catch { } }
+                foreach (var f in files) { try { var e = Path.GetExtension(f).ToLowerInvariant(); if (e == ".mp4" || e == ".avi") EditorForm.ShowVideo(f); else EditorForm.Show(EditorForm.LoadAny(f)); } catch { } }
                 Application.Run();
             }
             return 0;

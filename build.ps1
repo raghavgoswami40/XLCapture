@@ -11,6 +11,8 @@ foreach ($asm in 'UIAutomationClient','UIAutomationTypes','WindowsBase') {
   $p = Get-ChildItem "C:\Windows\Microsoft.NET\assembly\GAC_MSIL\$asm" -Recurse -Filter "$asm.dll" | Select-Object -First 1
   $refs += "/r:$($p.FullName)"
 }
+# WPF, for the video player in the editor
+$wpf = "$N\WPF"; $refs += @("/r:$wpf\PresentationCore.dll", "/r:$wpf\PresentationFramework.dll", "/r:$wpf\WindowsFormsIntegration.dll", "/r:$N\System.Xaml.dll")
 $refs += (Get-ChildItem $W -Filter "Windows.*.winmd" | Where-Object { $_.Name -match '^Windows\.(Foundation|Globalization|Graphics|Media|Storage|Devices|Data)\.winmd$' } | ForEach-Object { "/r:$($_.FullName)" })
 $src = Get-ChildItem (Join-Path $here "src") -Filter *.cs | ForEach-Object { $_.FullName }
 $out = if ($OutFile) { $OutFile } else { Join-Path $here "XLCapture.exe" }

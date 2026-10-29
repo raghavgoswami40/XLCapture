@@ -21,6 +21,8 @@ namespace SnapLite
         public bool Favorite;
         public DateTime Created = DateTime.Now;
         public bool Dirty;
+        // a video: the picture is the frame being shown, and each object shows for its own part of the video
+        public bool IsVideo; public double Time = -1, VideoLength; public double NewStart = -1, NewEnd = -1;      // NewStart..NewEnd: where new objects show (when set), else 3 seconds from Time
 
         readonly Stack<State> undo = new Stack<State>(), redo = new Stack<State>();
         public event EventHandler Changed;
@@ -36,7 +38,8 @@ namespace SnapLite
 
         // ---- history
         State Snap() { return new State { Base = Base, Objs = Objs.Select(o => o.Clone()).ToArray() }; }
-        void Restore(State s) { Base = s.Base; Objs = s.Objs.Select(o => o.Clone()).ToList(); }
+        void Restore(State s) { if (!IsVideo) Base = s.Base; Objs = s.Objs.Select(o => o.Clone()).ToList(); }
+        public void ClearHistory() { undo.Clear(); redo.Clear(); }
         // call before mutating anything
         public void Checkpoint()
         {
@@ -58,14 +61,22 @@ namespace SnapLite
                 g.CompositingMode = CompositingMode.SourceCopy;
                 g.DrawImage(Base, 0, 0, Base.Width, Base.Height);
                 g.CompositingMode = CompositingMode.SourceOver;
-                if (withObjects) foreach (var o in Objs) o.Render(g, Base);
+                if (withObjects) foreach (var o in Objs) if (o.ShownAt(Time)) o.Render(g, Base);
             }
             return bmp;
         }
         public int NextStepNumber() { var s = Objs.OfType<StepObj>().Select(o => o.Number).DefaultIfEmpty(0).Max(); return s + 1; }
 
         // ---- object operations
-        public void Add(Obj o) { Checkpoint(); Objs.Add(o); Raise(); }
+        public void Add(Obj o) { Checkpoint(); if (IsVideo) SetRange(o); Objs.Add(o); Raise(); }
+        // a new object on a video shows for the part between Cut's markers (when they are out), else for 3 seconds from the pointer
+        void SetRange(Obj o)
+        {
+            if (o.TEnd > o.TStart) return;
+            double a = NewStart >= 0 ? NewStart : Math.Max(0, Time), b = NewEnd > a ? NewEnd : Math.Min(VideoLength, a + 3);
+            if (b - a < 0.5) { a = Math.Max(0, VideoLength - 3); b = VideoLength; }
+            o.TStart = a; o.TEnd = b;
+        }
         public void Remove(Obj o) { Checkpoint(); Objs.Remove(o); Raise(); }
         public void BringToFront(Obj o) { Checkpoint(); Objs.Remove(o); Objs.Add(o); Raise(); }
         public void SendToBack(Obj o) { Checkpoint(); Objs.Remove(o); Objs.Insert(0, o); Raise(); }

@@ -28,6 +28,9 @@ namespace SnapLite
         public Dash Dash = Dash.Solid;
         public float Rotation;          // degrees, about the bounds centre
         public bool Locked;
+        [OptionalField] public double TStart, TEnd;      // on a video: when it shows, in seconds (both 0: always)
+        // on a video, an object shows only between its two times; a picture (t < 0) shows everything
+        public bool ShownAt(double t) { return t < 0 || TEnd <= TStart + 1e-9 || (t >= TStart - 1e-6 && t <= TEnd + 1e-6); }
 
         [ThreadStatic] static bool shadowPass;
         protected static bool InShadowPass { get { return shadowPass; } }
@@ -441,6 +444,7 @@ namespace SnapLite
     {
         public BlurKind Kind = BlurKind.Pixelate;
         public int Strength = 10;
+        [NonSerialized] public bool AutoText;      // made by "Blur all text", so that switching it off takes these off again
         public override string Label { get { return "Blur"; } }
         public BlurObj() { Width = 0; }
         protected override void DrawBody(Graphics g, Bitmap baseImg)

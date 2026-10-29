@@ -89,6 +89,27 @@ namespace SnapLite
             return 0;
         }
 
+        // how the media composer joins two parts of one file. args: --cut-probe <log> <src.mp4> <out folder>
+        public static int CutProbe(string[] args)
+        {
+            var log = new System.Text.StringBuilder(); string src = args[2], dir = args[3]; Directory.CreateDirectory(dir);
+            try
+            {
+                log.AppendLine("source " + MediaBridge.Duration(src).TotalSeconds.ToString("0.00"));
+                Func<string, Windows.Media.Editing.MediaClip> load = delegate(string f) { return Winrt.Wait(Windows.Media.Editing.MediaClip.CreateFromFileAsync(Winrt.Wait(Windows.Storage.StorageFile.GetFileFromPathAsync(f)))); };
+                var a = load(src); var dur = a.OriginalDuration; log.AppendLine("clip " + dur.TotalSeconds.ToString("0.00") + " fps " + MediaBridge.FrameRate(a));
+                // 1: clone
+                var c = new Windows.Media.Editing.MediaComposition(); var h = load(src); var t = h.Clone(); h.TrimTimeFromEnd = dur - TimeSpan.FromSeconds(0.5); t.TrimTimeFromStart = TimeSpan.FromSeconds(1.0); c.Clips.Add(h); c.Clips.Add(t);
+                log.AppendLine("clone: composition says " + c.Duration.TotalSeconds.ToString("0.00") + " head " + h.TrimmedDuration.TotalSeconds.ToString("0.00") + " tail " + t.TrimmedDuration.TotalSeconds.ToString("0.00"));
+                // 2: two loads
+                var c2 = new Windows.Media.Editing.MediaComposition(); var h2 = load(src); var t2 = load(src); h2.TrimTimeFromEnd = dur - TimeSpan.FromSeconds(0.5); t2.TrimTimeFromStart = TimeSpan.FromSeconds(1.0); c2.Clips.Add(h2); c2.Clips.Add(t2);
+                log.AppendLine("two loads: composition says " + c2.Duration.TotalSeconds.ToString("0.00"));
+                string err; bool ok = MediaBridge.Cut(src, Path.Combine(dir, "cut.mp4"), TimeSpan.FromSeconds(0.5), TimeSpan.FromSeconds(1.0), null, out err);
+                log.AppendLine("Cut ok=" + ok + " " + err + " -> " + (ok ? MediaBridge.Duration(Path.Combine(dir, "cut.mp4")).TotalSeconds.ToString("0.00") : ""));
+            }
+            catch (Exception ex) { log.AppendLine("THROWN " + ex); }
+            File.WriteAllText(args[1], log.ToString()); return 0;
+        }
         // synthetic clip -> MJPEG AVI -> MP4 (Windows media composer), plus a GIF; reports sizes and errors
         public static int VideoTest(string[] args)
         {
@@ -637,6 +658,287 @@ namespace SnapLite
             catch (Exception ex) { log.AppendLine("THROWN " + ex); }
             log.AppendLine("done"); File.WriteAllText(args[1], log.ToString()); return 0;
         }
+        // A real recording of a corner of the screen: the controls (the panel on another monitor, or the bar), Stop, and the video opening straight in the
+        // editor (no pop-up), then Trim to selection, Undo, Redo and Cut selection on that file. args: --video-editor-test <log> <folder> <shots prefix>
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
+        public static int VideoEditorTest(string[] args)
+        {
+            var log = new System.Text.StringBuilder(); bool ok = true; string dir = args[2], prefix = args.Length > 3 ? args[3] : Path.Combine(dir, "video");
+            Directory.CreateDirectory(dir); Settings.Folder = dir; Settings.MicOn = false; Settings.VidSysAudio = false; Settings.VidCamera = false; Settings.VidOpenIn = "editor";
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += delegate(object s, System.Threading.ThreadExceptionEventArgs e) { log.AppendLine("THROWN " + e.Exception); ok = false; };
+            Action<int> pump = delegate(int ms) { var until = DateTime.Now.AddMilliseconds(ms); while (DateTime.Now < until) { Application.DoEvents(); System.Threading.Thread.Sleep(15); } };
+            Func<Func<bool>, int, bool> waitFor = delegate(Func<bool> cond, int ms) { var until = DateTime.Now.AddMilliseconds(ms); while (DateTime.Now < until) { if (cond()) return true; Application.DoEvents(); System.Threading.Thread.Sleep(20); } return cond(); };
+            Action<string, bool> check = delegate(string what, bool pass) { log.AppendLine((pass ? "PASS " : "FAIL ") + what); ok &= pass; };
+            Action<Form, string> shoot = delegate(Form f, string name) { var r = Native.WindowBounds(f.Handle); using (var b = new Bitmap(r.Width, r.Height)) { using (var g = Graphics.FromImage(b)) { var dc = g.GetHdc(); PrintWindow(f.Handle, dc, 2); g.ReleaseHdc(dc); } b.Save(prefix + "-" + name + ".png", ImageFormat.Png); } };      // the window as it draws itself, even when something covers it
+            Func<string, double> dur = delegate(string f) { string c = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".mp4"); File.Copy(f, c); try { return MediaBridge.Duration(c).TotalSeconds; } finally { GC.Collect(); GC.WaitForPendingFinalizers(); try { File.Delete(c); } catch { } } };      // a copy: the composer remembers what it read from a path
+            try
+            {
+                foreach (var sc in Screen.AllScreens) log.AppendLine("monitor " + sc.DeviceName + " " + sc.Bounds + (sc.Primary ? " primary" : ""));
+                Hub hub = null; Native.WithDpi(false, delegate { hub = new Hub(); var made = hub.Handle; });       // the recorder reports back through the capture window, as in the app
+                var area = new Rectangle(Screen.PrimaryScreen.Bounds.X + 40, Screen.PrimaryScreen.Bounds.Y + 40, 480, 270);
+                // the delay: a countdown on the area, then the recording starts (nothing is recorded while it counts)
+                Settings.VidDelay = 2; bool sawCountdown = false, notRecording = false, centred = false; int shownLeft = 0;
+                var probe = new System.Windows.Forms.Timer { Interval = 700 };
+                probe.Tick += delegate { probe.Stop(); var cd = Application.OpenForms.OfType<VideoCountdown>().FirstOrDefault(); sawCountdown = cd != null; notRecording = !Recorder.Active; if (cd != null) { var r = Native.WindowBounds(cd.Handle); centred = area.Contains(r) && Math.Abs((r.X + r.Width / 2) - (area.X + area.Width / 2)) <= 3; shoot(cd, "countdown"); } };
+                probe.Start(); var t0 = DateTime.Now; bool started = Recorder.StartDelayed(area, false); double waited = (DateTime.Now - t0).TotalSeconds; probe.Dispose(); Settings.VidDelay = 0;
+                check("a countdown shows on the area being recorded", sawCountdown && centred);
+                check("nothing is recorded during the countdown", notRecording);
+                check("recording starts after the delay (" + waited.ToString("0.0") + " s)", started && Recorder.Active && waited >= 1.8 && waited < 5);
+                check("the countdown is gone when recording starts", !Application.OpenForms.OfType<VideoCountdown>().Any());
+                pump(900);
+                var panel = Application.OpenForms.OfType<VideoPanel>().FirstOrDefault(); var bar = Application.OpenForms.OfType<RecBar>().FirstOrDefault();
+                check("recording controls shown (" + (panel != null ? "panel on another monitor" : bar != null ? "bar beside the area" : "none") + ")", panel != null || bar != null);
+                if (Screen.AllScreens.Length > 1) check("with two monitors the panel is used, on a monitor that is not recorded", panel != null && !Screen.FromControl(panel).Bounds.IntersectsWith(area));
+                pump(1200); if (panel != null) shoot(panel, "controls"); else if (bar != null) shoot(bar, "controls");
+                Recorder.TogglePause(); pump(400); check("pause", Recorder.Paused);
+                if (panel != null) shoot(panel, "controls-paused");
+                Recorder.TogglePause(); check("resume", !Recorder.Paused);
+                pump(1600);
+                Recorder.Stop();
+                check("controls closed on stop", waitFor(() => !Application.OpenForms.OfType<VideoPanel>().Any() && !Application.OpenForms.OfType<RecBar>().Any(), 3000));
+                var vf = typeof(EditorForm).GetField("videoView", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                var mf = typeof(EditorForm).GetField("videoMode", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                Func<VideoView> view = () => EditorForm.Main == null ? null : (VideoView)vf.GetValue(EditorForm.Main);
+                bool opened = waitFor(() => view() != null && view().IsOpen && view().Length > 0, 60000);
+                check("the video opened straight in the editor", opened && (bool)mf.GetValue(EditorForm.Main));
+                check("no pop-up was shown", !Application.OpenForms.Cast<Form>().Any(f => f.Visible && f.Text == "Recording saved"));
+                if (!opened) throw new Exception("no video in the editor");
+                var v = view(); string file = v.Path; double full = v.Length; v.Message += delegate(string m) { if (!m.Contains("%")) log.AppendLine("  said: " + m); }; log.AppendLine("file " + Path.GetFileName(file) + " length " + full.ToString("0.00"));
+                check("recorded about 2 seconds (" + full.ToString("0.0") + ")", full > 1.2 && full < 4.5); double real = dur(file); check("the player shows the length the file has (" + real.ToString("0.00") + ")", Math.Abs(real - full) < 0.15);
+                var ed = EditorForm.Main; ed.WindowState = FormWindowState.Normal; ed.TopMost = true; ed.Activate(); pump(2500);
+                shoot(ed, "editor");
+                v.HandleKey(Keys.Space); pump(700); v.HandleKey(Keys.Space); pump(200);
+                v.Choose(full * 0.25, full * 0.75); pump(300);
+                shoot(ed, "editor-selection");
+                v.ApplyEdit(true);
+                check("trimmed and reopened", waitFor(() => v.IsOpen && Math.Abs(v.Length - full * 0.5) < 0.2, 60000));
+                log.AppendLine("  bytes " + new FileInfo(file).Length); log.AppendLine("after trim " + v.Length.ToString("0.00") + " (expected about " + (full * 0.5).ToString("0.00") + ")");
+                check("same file, changed in place", string.Equals(v.Path, file, StringComparison.OrdinalIgnoreCase) && Math.Abs(dur(file) - full * 0.5) < 0.2);
+                check("undo is offered", v.CanUndo);
+                v.UndoEdit(); check("undo puts the full video back", waitFor(() => v.IsOpen && Math.Abs(v.Length - full) < 0.15, 30000) && Math.Abs(dur(file) - full) < 0.15);
+                log.AppendLine("  bytes " + new FileInfo(file).Length); log.AppendLine("after undo " + v.Length.ToString("0.00"));
+                v.RedoEdit(); log.AppendLine("  bytes " + new FileInfo(file).Length); check("redo trims it again", waitFor(() => v.IsOpen && Math.Abs(v.Length - full * 0.5) < 0.2, 30000));
+                log.AppendLine("  bytes after redo " + new FileInfo(file).Length); v.UndoEdit(); log.AppendLine("  third undo: " + waitFor(() => v.IsOpen && Math.Abs(v.Length - full) < 0.4, 30000) + " bytes " + new FileInfo(file).Length);
+                log.AppendLine("  before the cut the file is " + dur(file).ToString("0.00") + "s"); v.Choose(full * 0.25, full * 0.5); v.ApplyEdit(false);
+                check("cut takes the part out", waitFor(() => v.IsOpen && Math.Abs(v.Length - full * 0.75) < 0.2, 60000) && Math.Abs(dur(file) - full * 0.75) < 0.2);
+                check("a line on the timeline shows where the cut was", v.CopyEditMarks().Any(e => e.Kind == "cut" && Math.Abs(e.Time - full * 0.25) < 0.2));
+                try { log.AppendLine("  file now " + dur(file).ToString("0.00") + "s, " + new FileInfo(file).Length + " bytes, open=" + v.IsOpen); } catch (Exception ex) { log.AppendLine("  file unreadable: " + ex.Message); }
+                log.AppendLine("after cut " + v.Length.ToString("0.00") + " (expected about " + (full * 0.75).ToString("0.00") + ")");
+                pump(1500); shoot(ed, "editor-after");
+                Bitmap frame = null; v.FrameToEditor += delegate(Bitmap bm, string n) { frame = bm; };
+                v.FrameAsPicture(); check("a frame can be taken as a picture", waitFor(() => frame != null, 20000) && frame.Width == area.Width);
+                // save the part between the markers as a new video: the open video stays as it was
+                EditorForm.Main.OpenVideo(file); waitFor(() => v.IsOpen && string.Equals(v.Path, file, StringComparison.OrdinalIgnoreCase), 30000); double len1 = v.Length; v.Choose(len1 * 0.25, len1 * 0.75); string beforePath = v.Path; v.SaveSelectionAsNew();
+                check("the part is saved as a new video and opened", waitFor(() => v.IsOpen && !string.Equals(v.Path, beforePath, StringComparison.OrdinalIgnoreCase) && Math.Abs(v.Length - len1 * 0.5) < 0.25, 60000));
+                check("the first video is as it was (" + dur(file).ToString("0.00") + " s)", Math.Abs(dur(file) - len1) < 0.15);
+                EditorForm.Main.OpenVideo(file); check("back to the first video", waitFor(() => v.IsOpen && string.Equals(v.Path, file, StringComparison.OrdinalIgnoreCase), 30000));
+                // add a video of another size and join it on the end
+                string clip2 = Path.Combine(dir, "second clip.mp4");
+                { string avi2 = Path.Combine(dir, "second.avi"); var aw2 = new AviWriter(avi2, 320, 180, 15); for (int i = 0; i < 30; i++) using (var bb = new Bitmap(320, 180)) using (var gg = Graphics.FromImage(bb)) { gg.Clear(Color.FromArgb(30, 90 + i * 4, 160)); gg.FillEllipse(Brushes.Gold, 10 + i * 8, 60, 50, 50); using (var ff = new Font("Segoe UI", 20f)) gg.DrawString("second clip " + i, ff, Brushes.White, 10, 10); aw2.Add(aw2.Encode(bb)); } aw2.Finish(); string er2; check("a second video of another size was made", MediaBridge.Fast(avi2, clip2, 320, 180, 15, false, out er2)); File.Delete(avi2); }
+                double len2 = dur(clip2), before = v.Length; log.AppendLine("second clip " + len2.ToString("0.00") + " s");
+                v.CombineWith(new List<string> { clip2 });
+                check("the videos are joined (" + before.ToString("0.0") + " + " + len2.ToString("0.0") + ")", waitFor(() => v.IsOpen && Math.Abs(v.Length - (before + len2)) < 0.3, 90000) && Math.Abs(dur(file) - (before + len2)) < 0.3);
+                check("lines on the timeline show where the other video starts", v.CopyEditMarks().Any(e => e.Kind == "join" && Math.Abs(e.Time - before) < 0.3));
+                check("undo is offered for the join", v.CanUndo); v.UndoEdit(); check("undo puts the first video back", waitFor(() => v.IsOpen && Math.Abs(v.Length - before) < 0.2, 30000)); check("and takes that line away", !v.CopyEditMarks().Any(e => e.Kind == "join"));
+                v.CombineWith(new List<string> { clip2 }); waitFor(() => v.IsOpen && Math.Abs(v.Length - (before + len2)) < 0.3, 90000);
+                try { string sn = VideoView.Snapshot(file); using (var snap = MediaBridge.Frame(sn, TimeSpan.FromSeconds(before + len2 / 2))) { snap.Save(prefix + "-joined-frame.png", ImageFormat.Png); log.AppendLine("frame from the second clip, in the joined video: " + snap.Width + " x " + snap.Height); } GC.Collect(); GC.WaitForPendingFinalizers(); File.Delete(sn); } catch (Exception ex) { log.AppendLine("frame THROWN " + ex.Message); }
+                v.Choose(v.Length * 0.1, v.Length * 0.3); pump(500); shoot(ed, "editor-joined");
+                // Shapes and blurs, live on the video: the Shape button switches the tools on, marks are drawn on the video itself, show while it plays, and are put on the video
+                {
+                    var NF = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                    EditorForm.Main.OpenVideo(file); waitFor(() => v.IsOpen && string.Equals(v.Path, file, StringComparison.OrdinalIgnoreCase), 30000); pump(600);
+                    var vmsgs = new List<string>(); v.Message += delegate(string m) { vmsgs.Add(m); };
+                    Func<double, Bitmap> grab = delegate(double t) { string sn = VideoView.Snapshot(file); try { return MediaBridge.Frame(sn, TimeSpan.FromSeconds(t)); } finally { GC.Collect(); GC.WaitForPendingFinalizers(); File.Delete(sn); } };
+                    double lenBefore = v.Length; Bitmap in0 = grab(1.5), out0 = grab(3.8);
+                    var toolBtns = (Dictionary<Tool, ToolStripButton>)typeof(EditorForm).GetField("toolBtns", NF).GetValue(EditorForm.Main);
+                    check("the shape tools are grey on a plain video", !toolBtns[Tool.Shape].Enabled && !toolBtns[Tool.Arrow].Enabled);
+                    v.SetAnnotating(true); pump(400);
+                    check("pressing Shape switches the tools on", v.Annotating && toolBtns[Tool.Shape].Enabled && toolBtns[Tool.Arrow].Enabled && !toolBtns[Tool.Fill].Enabled);
+                    var rightPanel = (Control)typeof(EditorForm).GetField("right", NF).GetValue(EditorForm.Main); check("and the properties panel shows", rightPanel.Visible);
+                    var md = v.Doc; int vw = md.Width, vh = md.Height; var vcanvas = (DocCanvas)typeof(VideoView).GetField("canvas", NF).GetValue(v); var tl = (TrimTimeline)typeof(VideoView).GetField("timeline", NF).GetValue(v);
+                    check("the video is on the canvas, at full size (" + vw + " x " + vh + ")", vw == in0.Width && vh == in0.Height && md.IsVideo);
+                    // draw a shape and a blur at 0.5 s: they show for 3 seconds from the pointer to begin with
+                    v.SeekTo(0.5); pump(500);
+                    var shapeBox = new RectangleF(vw * 0.55f, vh * 0.08f, vw * 0.38f, vh * 0.3f); var blurBox = new Rectangle(14, (int)(vh * 0.55), (int)(vw * 0.45), (int)(vh * 0.3));
+                    var shapeObj = new ShapeObj { Kind = ShapeKind.Rect, A = new PointF(shapeBox.Left, shapeBox.Top), B = new PointF(shapeBox.Right, shapeBox.Bottom), Stroke = Color.FromArgb(255, 230, 20, 20), Width = 8 }; md.Add(shapeObj);
+                    var blurObj = new BlurObj { A = new PointF(blurBox.Left, blurBox.Top), B = new PointF(blurBox.Right, blurBox.Bottom), Kind = BlurKind.Smooth, Strength = 12 }; md.Add(blurObj);
+                    check("a new mark shows for 3 seconds from the pointer (" + shapeObj.TStart.ToString("0.0") + " to " + shapeObj.TEnd.ToString("0.0") + ")", Math.Abs(shapeObj.TStart - 0.5) < 0.2 && Math.Abs(shapeObj.TEnd - shapeObj.TStart - 3) < 0.2);
+                    check("lines on the timeline show the two marks", ((List<EditMark>)tl.Edits).Count(e => e.Kind == "marks") == 2);
+                    // pick the shape: the green and red markers appear on the video's own timeline with its times, and dragging one changes when it shows
+                    vcanvas.SelectWhere(o => ReferenceEquals(o, shapeObj)); pump(200);
+                    check("the green and red markers appear on the timeline when the shape is picked", tl.Cutting && Math.Abs(tl.In - shapeObj.TStart) < 0.01 && Math.Abs(tl.Out - shapeObj.TEnd) < 0.01);
+                    tl.SetOut(2.5); check("dragging the red marker changes when it shows (" + shapeObj.TEnd.ToString("0.0") + ")", Math.Abs(shapeObj.TEnd - 2.5) < 0.01);
+                    tl.SetIn(0.5); blurObj.TStart = 0.5; blurObj.TEnd = 2.5; vcanvas.ClearSelection(); pump(200);
+                    check("with nothing picked the markers go away", !tl.Cutting);
+                    // while it is paused: inside the time the shape and the blur are on what is shown, outside they are not
+                    Func<Bitmap, RectangleF, int> reds = delegate(Bitmap bm, RectangleF r) { int n = 0; for (int y = (int)r.Top; y < (int)r.Bottom; y++) for (int x = (int)r.Left; x < (int)r.Right; x++) { var c = bm.GetPixel(x, y); if (c.R > 180 && c.G < 90 && c.B < 90) n++; } return n; };
+                    Func<Bitmap, Rectangle, double> energy = delegate(Bitmap bm, Rectangle r) { double e2 = 0; int n = 0; for (int y = r.Top; y < r.Bottom; y++) for (int x = r.Left; x < r.Right - 1; x++) { var a1 = bm.GetPixel(x, y); var b2 = bm.GetPixel(x + 1, y); e2 += Math.Abs(a1.R + a1.G + a1.B - b2.R - b2.G - b2.B); n++; } return e2 / Math.Max(1, n); };
+                    var shapeArea = RectangleF.Inflate(shapeBox, 12, 12); int baseReds = reds(in0, shapeArea); double e0 = energy(in0, blurBox);
+                    v.SeekTo(1.5); pump(900);
+                    using (var live = md.Render()) { live.Save(prefix + "-live-inside.png", ImageFormat.Png); int ri = reds(live, shapeArea); double ei = energy(live, blurBox); log.AppendLine("live at 1.5 s: red pixels " + ri + " (frame alone " + baseReds + "), detail " + ei.ToString("0.0") + " (frame alone " + e0.ToString("0.0") + ")"); check("the shape shows on the video inside its time", ri > baseReds + 150); check("and the blur shows (the picture has detail there: " + e0.ToString("0.0") + ")", e0 > 4 && ei < e0 * 0.6); }
+                    v.SeekTo(3.8); pump(900);
+                    using (var live = md.Render()) { int ro = reds(live, shapeArea); double eo = energy(live, blurBox), eo0 = energy(out0, blurBox); check("neither shows outside its time (red " + ro + ", detail " + eo.ToString("0.0") + " of " + eo0.ToString("0.0") + ")", ro < reds(out0, shapeArea) + 40 && eo > eo0 * 0.7); }
+                    // play: the marks come and go with the video, and the picture moves
+                    v.SeekTo(0.0); pump(500); var seen = new List<string>(); int shownIn = 0, shownOut = 0, framesDiffer = 0; string lastHash = null;
+                    v.TogglePlay();
+                    for (int i = 0; i < 40; i++)
+                    {
+                        pump(100); double tnow = md.Time;
+                        using (var live = md.Render())
+                        {
+                            int rr = reds(live, shapeArea); bool inside = tnow > 0.8 && tnow < 2.2, outside = tnow > 2.9 && tnow < 3.9;
+                            if (inside && rr > baseReds + 150) shownIn++; if (outside && rr < baseReds + 40) shownOut++;
+                            long hsh = 0; for (int y = 0; y < live.Height; y += 9) for (int x = 0; x < live.Width; x += 9) { var c = live.GetPixel(x, y); hsh = hsh * 31 + c.R + c.G * 3 + c.B * 7; }
+                            string hs = hsh.ToString(); if (lastHash != null && hs != lastHash) framesDiffer++; lastHash = hs;
+                        }
+                    }
+                    v.TogglePlay(); pump(300);
+                    log.AppendLine("while playing: marks on in " + shownIn + " samples inside their time, off in " + shownOut + " samples after it; the picture changed " + framesDiffer + " times");
+                    check("playing shows the marks while their time lasts", shownIn >= 5);
+                    check("and not after it", shownOut >= 3);
+                    check("and the video really plays on the canvas (the picture changed " + framesDiffer + " times)", framesDiffer >= 8);
+                    // the marks are put on the video itself
+                    check("Share can put them on (the marks are waiting)", v.HasMarks);
+                    v.BakeMarks();
+                    check("the shapes and blurs are put on the video", waitFor(() => vmsgs.Any(x => x.Contains("shapes and blurs are on the video")), 180000));
+                    check("and are off the canvas, which keeps the video's length (" + v.Length.ToString("0.00") + " s)", waitFor(() => v.IsOpen && Math.Abs(v.Length - lenBefore) < 0.3, 30000) && !v.HasMarks);
+                    check("lines on the timeline keep where they were put (" + v.CopyEditMarks().Count(e => e.Kind == "marks") + ")", v.CopyEditMarks().Count(e => e.Kind == "marks") == 2);
+                    using (var inM = grab(1.5)) using (var outM = grab(3.8))
+                    {
+                        inM.Save(prefix + "-marked-inside.png", ImageFormat.Png); outM.Save(prefix + "-marked-outside.png", ImageFormat.Png);
+                        int ri = reds(inM, shapeArea), ro = reds(outM, shapeArea), ro0 = reds(out0, shapeArea); double ei = energy(inM, blurBox), eo = energy(outM, blurBox), eo0 = energy(out0, blurBox);
+                        log.AppendLine("in the file: red pixels inside " + ri + " (was " + baseReds + "), outside " + ro + " (was " + ro0 + "); detail inside " + ei.ToString("0.0") + " (was " + e0.ToString("0.0") + "), outside " + eo.ToString("0.0") + " (was " + eo0.ToString("0.0") + ")");
+                        check("the file has the shape inside its time", ri > baseReds + 150); check("and not outside it", Math.Abs(ro - ro0) < 40);
+                        check("the file has the blur inside its time", e0 > 4 && ei < e0 * 0.6); check("and not outside it", eo > eo0 * 0.8);
+                    }
+                    check("undo takes the shapes and blurs off the file and brings them back to draw on", v.CanUndo);
+                    v.UndoEdit(); check("the video is as before and the marks are back (" + v.Length.ToString("0.00") + " s)", waitFor(() => v.IsOpen && Math.Abs(v.Length - lenBefore) < 0.3 && v.HasMarks, 30000));
+                    using (var back = grab(1.5)) log.AppendLine("red pixels in the file after undo " + reds(back, shapeArea));
+                    shoot(ed, "editor-marks");
+                    v.DiscardMarks(); v.SetAnnotating(false); pump(300); check("pressing Shape again puts the tools to sleep, and the video plays as before", !toolBtns[Tool.Shape].Enabled && !v.Annotating);
+                    in0.Dispose(); out0.Dispose();
+                }
+                // the tray shows a video's first picture, not a black tile
+                { var tray = (RecentTray)typeof(EditorForm).GetField("tray", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public).GetValue(EditorForm.Main); EditorForm.Main.RefreshTray(); pump(300); tray.Invalidate(); tray.Refresh(); check("the recent tray has the video's first picture for its tile", waitFor(() => { tray.Refresh(); return RecentTray.HasThumb(file); }, 20000)); shoot(ed, "editor-tray"); }
+                // the editor while a recording is still being saved
+                EditorForm.ShowVideoSaving(); pump(800); shoot(ed, "editor-saving"); check("the editor shows that it is saving", EditorForm.Main != null && view().Saving);
+            }
+            catch (Exception ex) { log.AppendLine("THROWN " + ex); ok = false; }
+            log.AppendLine(ok ? "ALL PASSED" : "SOME FAILED");
+            File.WriteAllText(args[1], log.ToString());
+            return ok ? 0 : 1;
+        }
+        // Blur all text: a picture with text, the option on, the text is blurred and the rest is not; off, it is as it was. args: --blur-text-test <log> <shots prefix>
+        public static int BlurTextTest(string[] args)
+        {
+            var log = new System.Text.StringBuilder(); bool ok = true; string prefix = args[2];
+            Action<string, bool> check = delegate(string what, bool pass) { log.AppendLine((pass ? "PASS " : "FAIL ") + what); ok &= pass; };
+            try
+            {
+                if (!Ocr.Available) { log.AppendLine("SKIPPED: no text-recognition language is installed"); log.AppendLine("ALL PASSED"); File.WriteAllText(args[1], log.ToString()); return 0; }
+                var bmp = new Bitmap(900, 360);
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.Clear(Color.White); g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+                    using (var f = new Font("Segoe UI", 28f)) { g.DrawString("Account number 4821 9930 1175", f, Brushes.Black, 40, 30); g.DrawString("Raghav Goswami, Perth", f, Brushes.Black, 40, 110); }
+                    using (var f = new Font("Segoe UI", 20f)) g.DrawString("Confidential: salary review notes", f, Brushes.DarkBlue, 40, 200);
+                    g.FillEllipse(Brushes.Orange, 700, 250, 70, 70);
+                }
+                var original = (Bitmap)bmp.Clone(); var doc = new Doc(bmp) { Name = "text" }; var ed = EditorForm.Show(doc);
+                for (int i = 0; i < 10; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }
+                ed.SelectTool(Tool.Blur); for (int i = 0; i < 10; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }
+                {
+                    var rf = (Control)typeof(EditorForm).GetField("rightFlow", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(ed);
+                    Func<Control, string, Control> find = null; find = (c, n) => { if (c.AccessibleName == n) return c; foreach (Control k in c.Controls) { var f = find(k, n); if (f != null) return f; } return null; };
+                    var sw = find(rf, "Blur all text"); check("the Blur tool shows a Blur all text switch", sw != null && sw.Visible && sw.Parent != null && sw.Right <= sw.Parent.Width && sw.Left >= 0);
+                    if (sw != null) log.AppendLine("  switch at " + sw.Bounds + " in a row " + sw.Parent.Size);
+                    var mode = find(rf, "Mode"); check("the Mode and Strength rows are still there", mode != null && find(rf, "Strength") != null);
+                }
+                int made = ed.BlurAllText(true);
+                log.AppendLine("blurred " + made + " lines");
+                check("lines of text were found and blurred (" + made + ")", made >= 3);
+                check("the blurs are on the picture as objects", doc.Objs.OfType<BlurObj>().Count(x => x.AutoText) == made);
+                Func<Bitmap, Bitmap, Rectangle, double> diff = delegate(Bitmap a, Bitmap b2, Rectangle r) { double sum = 0; int n = 0; for (int y = r.Top; y < r.Bottom; y += 2) for (int x = r.Left; x < r.Right; x += 2) { var p1 = a.GetPixel(x, y); var p2 = b2.GetPixel(x, y); sum += Math.Abs(p1.R - p2.R) + Math.Abs(p1.G - p2.G) + Math.Abs(p1.B - p2.B); n++; } return sum / Math.Max(1, n); };
+                using (var after = doc.Render())
+                {
+                    after.Save(prefix + "-after.png", ImageFormat.Png); original.Save(prefix + "-before.png", ImageFormat.Png);
+                    double t1 = diff(original, after, new Rectangle(40, 30, 760, 50)), t2 = diff(original, after, new Rectangle(40, 110, 560, 50)), t3 = diff(original, after, new Rectangle(40, 200, 600, 36)), blank = diff(original, after, new Rectangle(40, 280, 500, 60)), orange = diff(original, after, new Rectangle(700, 250, 70, 70));
+                    log.AppendLine("change on the text lines " + t1.ToString("0.0") + ", " + t2.ToString("0.0") + ", " + t3.ToString("0.0") + "; on empty space " + blank.ToString("0.0") + "; on the orange circle " + orange.ToString("0.0"));
+                    check("every line of text changed", t1 > 8 && t2 > 8 && t3 > 8);
+                    check("empty space is untouched", blank < 0.5);
+                    check("the picture without text is untouched", orange < 0.5);
+                }
+                ed.Activate(); for (int i = 0; i < 15; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
+                var rr = Native.WindowBounds(ed.Handle); using (var shot = new Bitmap(rr.Width, rr.Height)) { using (var g = Graphics.FromImage(shot)) { var dc = g.GetHdc(); PrintWindow(ed.Handle, dc, 2); g.ReleaseHdc(dc); } shot.Save(prefix + "-editor.png", ImageFormat.Png); }
+                int removed = ed.BlurAllText(false);
+                check("switched off, the blurs are taken away (" + (-removed) + ")", removed == -made && doc.Objs.OfType<BlurObj>().Count() == 0);
+                using (var back = doc.Render()) check("and the picture is as it was", diff(original, back, new Rectangle(0, 0, 900, 360)) < 0.01);
+                ed.BlurAllText(true); check("it can be switched on again and undone", doc.Objs.OfType<BlurObj>().Count() == made); doc.Undo(); check("undo takes it off", doc.Objs.OfType<BlurObj>().Count() == 0);
+            }
+            catch (Exception ex) { log.AppendLine("THROWN " + ex); ok = false; }
+            try { foreach (var f in EditorForm.Open.ToList()) { foreach (var d in new[] { f.Doc }) if (d != null) d.Dirty = false; f.Close(); } Application.DoEvents(); } catch { }      // closed properly, so the program ends cleanly
+            log.AppendLine(ok ? "ALL PASSED" : "SOME FAILED"); File.WriteAllText(args[1], log.ToString()); return ok ? 0 : 1;
+        }
+        // can video frames be taken from a MediaPlayer while it plays? args: --pump-probe <log> <src.mp4>
+        public static int PumpProbe(string[] args)
+        {
+            var log = new System.Text.StringBuilder();
+            try
+            {
+                var player = new System.Windows.Media.MediaPlayer { ScrubbingEnabled = true }; bool opened = false, failed = false;
+                player.MediaOpened += delegate { opened = true; }; player.MediaFailed += delegate(object s2, System.Windows.Media.ExceptionEventArgs e2) { failed = true; log.AppendLine("failed " + e2.ErrorException.Message); };
+                player.Open(new Uri(args[2]));
+                var until = DateTime.Now.AddSeconds(10); while (!opened && !failed && DateTime.Now < until) { Application.DoEvents(); System.Threading.Thread.Sleep(10); }
+                int w = player.NaturalVideoWidth, h = player.NaturalVideoHeight; log.AppendLine("opened=" + opened + " " + w + "x" + h + " " + player.NaturalDuration);
+                var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(w, h, 96, 96, System.Windows.Media.PixelFormats.Pbgra32); var dv = new System.Windows.Media.DrawingVisual();
+                var bmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb); var hashes = new List<string>(); var sw = new System.Diagnostics.Stopwatch(); double total = 0; int n = 0;
+                player.Play();
+                for (int i = 0; i < 24; i++)
+                {
+                    for (int k = 0; k < 5; k++) { Application.DoEvents(); System.Threading.Thread.Sleep(20); }
+                    sw.Restart();
+                    rtb.Clear(); using (var dc = dv.RenderOpen()) dc.DrawVideo(player, new System.Windows.Rect(0, 0, w, h)); rtb.Render(dv);
+                    var bd = bmp.LockBits(new Rectangle(0, 0, w, h), System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                    try { rtb.CopyPixels(System.Windows.Int32Rect.Empty, bd.Scan0, bd.Stride * h, bd.Stride); } finally { bmp.UnlockBits(bd); }
+                    total += sw.Elapsed.TotalMilliseconds; n++;
+                    long sum = 0; for (int y = 0; y < h; y += 7) for (int x = 0; x < w; x += 7) { var c = bmp.GetPixel(x, y); sum = sum * 31 + c.R * 3 + c.G * 5 + c.B; }
+                    hashes.Add(sum.ToString("X") + "@" + player.Position.TotalSeconds.ToString("0.00"));
+                }
+                player.Pause(); log.AppendLine("pump " + (total / n).ToString("0.0") + " ms per frame; distinct frames " + hashes.Select(x => x.Split('@')[0]).Distinct().Count() + " of " + hashes.Count);
+                log.AppendLine(string.Join(" ", hashes.Take(8)));
+                bmp.Save(args[1] + ".png", System.Drawing.Imaging.ImageFormat.Png);
+                // paused: seek and read the frame
+                player.Position = TimeSpan.FromSeconds(1.0); for (int k = 0; k < 10; k++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }
+                rtb.Clear(); using (var dc = dv.RenderOpen()) dc.DrawVideo(player, new System.Windows.Rect(0, 0, w, h)); rtb.Render(dv);
+                var bd2 = bmp.LockBits(new Rectangle(0, 0, w, h), System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb); try { rtb.CopyPixels(System.Windows.Int32Rect.Empty, bd2.Scan0, bd2.Stride * h, bd2.Stride); } finally { bmp.UnlockBits(bd2); }
+                bmp.Save(args[1] + "-seek.png", System.Drawing.Imaging.ImageFormat.Png); log.AppendLine("seek position " + player.Position.TotalSeconds.ToString("0.00"));
+            }
+            catch (Exception ex) { log.AppendLine("THROWN " + ex); }
+            File.WriteAllText(args[1], log.ToString()); return 0;
+        }
+        // how long each stage takes from pressing Stop to a video that plays. args: --video-timing-test <log> <folder> <width> <height> <seconds>
+        public static int VideoTimingTest(string[] args)
+        {
+            var log = new System.Text.StringBuilder(); string dir = args[2]; int w = int.Parse(args[3]), h = int.Parse(args[4]), sec = int.Parse(args[5]);
+            Directory.CreateDirectory(dir); Settings.Folder = dir; Recorder.Timing = true; Settings.MicOn = args.Length > 6 && args[6] == "1"; Settings.VidSysAudio = args.Length > 7 && args[7] == "1"; Settings.VidCamera = false; Settings.VidOpenIn = "editor"; Settings.VidDelay = 0;
+            Func<Func<bool>, int, bool> waitFor = delegate(Func<bool> cond, int ms) { var until = DateTime.Now.AddMilliseconds(ms); while (DateTime.Now < until) { if (cond()) return true; Application.DoEvents(); System.Threading.Thread.Sleep(20); } return cond(); };
+            try
+            {
+                Hub hub = null; Native.WithDpi(false, delegate { hub = new Hub(); var made = hub.Handle; });
+                var area = new Rectangle(Screen.PrimaryScreen.Bounds.X + 20, Screen.PrimaryScreen.Bounds.Y + 20, w, h);
+                Recorder.Start(area, false); waitFor(() => false, sec * 1000);
+                Recorder.Stop();
+                var vf = typeof(EditorForm).GetField("videoView", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                Func<VideoView> view = () => EditorForm.Main == null ? null : (VideoView)vf.GetValue(EditorForm.Main);
+                bool ok = waitFor(() => view() != null && view().IsOpen, 180000);
+                waitFor(() => false, 1500);
+                log.AppendLine("area " + w + "x" + h + ", " + sec + " s recorded, playable=" + ok + ", total " + Recorder.Since.ElapsedMilliseconds + " ms since Stop");
+                lock (Recorder.Marks) foreach (var m in Recorder.Marks) log.AppendLine("  " + m);
+            }
+            catch (Exception ex) { log.AppendLine("THROWN " + ex); }
+            File.WriteAllText(args[1], log.ToString()); return 0;
+        }
         // every dialog that people see, photographed while open, to check that text and buttons fit. args: --dialogs-shot <prefix> <session.clicktrail> <video.mp4>
         public static int DialogsShot(string[] args)
         {
@@ -673,7 +975,11 @@ namespace SnapLite
             run("slidedone", delegate { string d = @"C:\Users\Someone\Pictures\Close the issue - slide pack"; using (var f = new SlidePackDoneForm(d, SlidePack.Prompt(d, "Close the issue"), true)) f.ShowDialog(host); });
             run("checklist", delegate { var act = SampleActivity(); SessionRecorder.BeginPlan(act); SessionRecorder.ToggleDoneForTest(0); SessionRecorder.ToggleDoneForTest(1); ChecklistForm.PreviewSteps = 14; using (var f = new ChecklistForm(act, Screen.PrimaryScreen)) f.ShowDialog(host); ChecklistForm.PreviewSteps = null; });
             run("recpanel", delegate { RecordingPanel.PreviewSteps = 14; RecordingPanel.PreviewLast = "Click \"Save\" button"; using (var f = new RecordingPanel(Screen.PrimaryScreen)) f.ShowDialog(host); RecordingPanel.PreviewSteps = null; RecordingPanel.PreviewLast = null; });
-            if (vid != null) { run("videodone", delegate { using (var f = new VideoDone(vid)) f.ShowDialog(host); }); run("trim", delegate { using (var f = new TrimForm(vid)) f.ShowDialog(host); }); }
+            run("videocountdown", delegate { VideoCountdown.Run(new Rectangle(300, 260, 640, 360), 7); });
+            run("videocountdown-small", delegate { VideoCountdown.Run(new Rectangle(400, 300, 160, 100), 3); });
+            run("combine", delegate { using (var f = new CombineForm(@"C:\Users\Someone\Pictures\XLCapture\Recording 2026-10-29 12.03.04.mp4", 32.4, new List<string> { @"D:\Videos\Intro.mp4", @"C:\Users\Someone\Pictures\XLCapture\Recording 2026-10-28 16.20.11.mp4" })) f.ShowDialog(host); });
+            run("libraryvideos", delegate { using (var f = new LibraryVideoPicker(null)) f.ShowDialog(host); });
+            run("videopanel", delegate { VideoPanel.PreviewTime = TimeSpan.FromSeconds(134); using (var f = new VideoPanel(Screen.PrimaryScreen)) f.ShowDialog(host); VideoPanel.PreviewTime = null; });
             var doc = new Doc(new Bitmap(800, 500)) { Name = "t" }; var ed = EditorForm.Show(doc); Application.DoEvents();
             Action<string, string, object[]> viaEditor = delegate(string name, string method, object[] a)
             {

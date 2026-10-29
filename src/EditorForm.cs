@@ -241,8 +241,8 @@ namespace SnapLite
             moreBtn.DropDownItems.Add(new ToolStripSeparator());
             moreBtn.DropDownItems.Add(M("Grab text (OCR)", delegate { GrabText(); }));
             r.Items.Add(moreBtn);
-            undoBtn = RB(Ic.Undo, "Undo", "Undo (Ctrl+Z)", delegate { if (sessionMode) { if (sessionView != null) sessionView.UndoChange(); } else if (cur != null) { Doc.Undo(); canvas.Sel.Clear(); OnSelectionChanged(); } });
-            redoBtn = RB(Ic.Redo, "Redo", "Redo (Ctrl+Y)", delegate { if (sessionMode) { if (sessionView != null) sessionView.RedoChange(); } else if (cur != null) { Doc.Redo(); canvas.Sel.Clear(); OnSelectionChanged(); } });
+            undoBtn = RB(Ic.Undo, "Undo", "Undo (Ctrl+Z)", delegate { if (videoMode) UndoVideoStep(); else if (sessionMode) { if (sessionView != null) sessionView.UndoChange(); } else if (cur != null) { Doc.Undo(); canvas.Sel.Clear(); OnSelectionChanged(); } });
+            redoBtn = RB(Ic.Redo, "Redo", "Redo (Ctrl+Y)", delegate { if (videoMode) RedoVideoStep(); else if (sessionMode) { if (sessionView != null) sessionView.RedoChange(); } else if (cur != null) { Doc.Redo(); canvas.Sel.Clear(); OnSelectionChanged(); } });
             r.Items.Add(undoBtn); r.Items.Add(redoBtn);
 
             shareBtn = new ToolStripDropDownButton("Share", Icons.Get(Ic.Share, Dpi.S(20), Color.White)) { Alignment = ToolStripItemAlignment.Right, Tag = "primary", Padding = Dpi.P(12, 6, 12, 6), Margin = Dpi.P(4, 14, 4, 14), Font = Theme.BodyBold(10f), TextImageRelation = TextImageRelation.ImageBeforeText, DisplayStyle = ToolStripItemDisplayStyle.ImageAndText, AccessibleName = "Share" };
@@ -251,7 +251,7 @@ namespace SnapLite
             shareImageItems = shareBtn.DropDownItems.Cast<ToolStripItem>().ToArray();
             var copyAll = new ToolStripButton("Copy", Icons.Get(Ic.Copy, Dpi.S(20), Theme.Ink)) { Alignment = ToolStripItemAlignment.Right, TextImageRelation = TextImageRelation.ImageBeforeText, DisplayStyle = ToolStripItemDisplayStyle.ImageAndText, Padding = Dpi.P(8, 6, 8, 6), Margin = Dpi.P(4, 14, 4, 14), Font = Theme.Body(10f), ToolTipText = "Copy the whole picture with its annotations (Ctrl+Shift+C)" };
             copyAllBtn = copyAll;
-            copyAll.Click += delegate { if (sessionMode) { if (sessionView != null) sessionView.CopyCurrentScreen(); } else if (cur != null) CopyImage(); };
+            copyAll.Click += delegate { if (videoMode) videoView.CopyFrame(); else if (sessionMode) { if (sessionView != null) sessionView.CopyCurrentScreen(); } else if (cur != null) CopyImage(); };
             r.Items.Add(shareBtn); r.Items.Add(copyAll);
 
             bool laying = false;
@@ -333,15 +333,15 @@ namespace SnapLite
                 M("Close this picture", "Ctrl+W", delegate { CloseCurrent(); }), MI("Exit editor", null, delegate { Close(); })));
             var arrange = BuildArrangeMenu(); arrange.Text = "Arrange";
             ms.Items.Add(DD(Ic.Undo, "&Edit", "",
-                M("Undo", "Ctrl+Z", delegate { if (sessionMode) { if (sessionView != null) sessionView.UndoChange(); } else if (Doc != null) { Doc.Undo(); canvas.Sel.Clear(); OnSelectionChanged(); } }), M("Redo", "Ctrl+Y", delegate { if (sessionMode) { if (sessionView != null) sessionView.RedoChange(); } else if (Doc != null) { Doc.Redo(); canvas.Sel.Clear(); OnSelectionChanged(); } }), new ToolStripSeparator(),
+                M("Undo", "Ctrl+Z", delegate { if (videoMode) UndoVideoStep(); else if (sessionMode) { if (sessionView != null) sessionView.UndoChange(); } else if (Doc != null) { Doc.Undo(); canvas.Sel.Clear(); OnSelectionChanged(); } }), M("Redo", "Ctrl+Y", delegate { if (videoMode) RedoVideoStep(); else if (sessionMode) { if (sessionView != null) sessionView.RedoChange(); } else if (Doc != null) { Doc.Redo(); canvas.Sel.Clear(); OnSelectionChanged(); } }), new ToolStripSeparator(),
                 M("Cut", "Ctrl+X", delegate { CutSel(); }), M("Copy", "Ctrl+C", delegate { CopySel(); }), M("Paste", "Ctrl+V", delegate { canvas.Paste(); }),
-                M("Copy whole picture", "Ctrl+Shift+C", delegate { if (sessionMode && sessionView != null) sessionView.CopyCurrentScreen(); else CopyImage(); }), new ToolStripSeparator(), arrange));
+                M("Copy whole picture", "Ctrl+Shift+C", delegate { if (videoMode) videoView.CopyFrame(); else if (sessionMode && sessionView != null) sessionView.CopyCurrentScreen(); else CopyImage(); }), new ToolStripSeparator(), arrange));
             var img = BuildImageMenu(); img.Text = "&Image";
             img.DropDownItems.Add(new ToolStripSeparator());
             var filt = BuildFilterMenu(); filt.Text = "Filters"; img.DropDownItems.Add(filt);
             ms.Items.Add(img);
             ms.Items.Add(DD(Ic.Video, "&Video", "",
-                MI("Open a recording...", null, delegate { OpenRecording(false); }), MI("Trim a video...", null, delegate { OpenRecording(true); })));
+                MI("Open a recording...", null, delegate { OpenRecording(); }), MI("Trim a video...", null, delegate { OpenRecording(); }), new ToolStripSeparator(), MI("Add a shape to this video", null, delegate { DrawOnVideo(Tool.Shape); }), MI("Blur part of this video", null, delegate { DrawOnVideo(Tool.Blur); })));
             var share = BuildShareMenu(); share.Text = "&Share"; ms.Items.Add(share);
             var showTray = new ToolStripMenuItem("Recent tray") { Checked = true, CheckOnClick = true }; showTray.CheckedChanged += delegate { trayOn = showTray.Checked; ApplyTray(); };
             var showRight = new ToolStripMenuItem("Side panel") { Checked = true, CheckOnClick = true }; showRight.CheckedChanged += delegate { rightOn = showRight.Checked; ApplyRight(); };
@@ -357,6 +357,7 @@ namespace SnapLite
         // ------------------------------------------------------------ modes, panels, tray
         void SetMode(bool lib)
         {
+            if (videoMode) { if (!LeaveVideo()) return; SetVideoMode(false); }
             if (sessionMode) { if (!LeaveSession()) return; sessionMode = false; if (sessionView != null) sessionView.Visible = false; SwapShareItems(false); }
             libraryMode = lib;
             modeEditor.Checked = !lib; modeLibrary.Checked = lib;
@@ -372,7 +373,7 @@ namespace SnapLite
             ApplyRight(); ApplyTray();
             Text = lib ? "XLCapture Editor - Library" : TitleText();
         }
-        void ApplyRight() { right.Visible = rightOn && !libraryMode && !sessionMode; }
+        void ApplyRight() { right.Visible = rightOn && !libraryMode && !sessionMode && (!videoMode || annotating); }
         void StyleChips()
         {
             foreach (var c in chips)
@@ -411,20 +412,27 @@ namespace SnapLite
                 sessionView.ContinueRequested += delegate { var p = sessionView.Doc.Path; if (p != null && Hub.Instance != null) Hub.Instance.ContinueSession(p); };
                 center.Controls.Add(sessionView);
             }
+            if (videoMode && !LeaveVideo()) return;
             sessionView.Load(d);
+            if (videoMode) SetVideoMode(false);
             SetSessionMode(true);
             tray.CurrentDoc = null; tray.CurrentPath = path; tray.Invalidate(); tray.ScrollToCurrent();
         }
         // the Share button offers the picture's choices (file, email, FTP, print, folder) or, while a session is open, the session's (share session, pictures, PDF, guide folder, slide pack)
-        bool sharingSession;
-        void SwapShareItems(bool session)
+        string sharing = "image";       // image | session | video
+        void SwapShareItems(bool session) { if (session || sharing == "session") SwapShare(session ? "session" : "image"); }
+        void SwapShare(string kind)
         {
-            if (session == sharingSession || shareBtn == null) return;
-            var from = session ? shareImageItems : sessionView.ShareItems; var to = session ? sessionView.ShareItems : shareImageItems;
-            foreach (var it in from) shareBtn.DropDownItems.Remove(it);
-            shareBtn.DropDownItems.AddRange(to); sharingSession = session;
+            if (kind == sharing || shareBtn == null) return;
+            foreach (var it in ShareItemsFor(sharing)) shareBtn.DropDownItems.Remove(it);
+            shareBtn.DropDownItems.AddRange(ShareItemsFor(kind)); sharing = kind;
         }
-        void SyncHistoryButtons() { if (sessionMode && sessionView != null) { undoBtn.Enabled = sessionView.CanUndo; redoBtn.Enabled = sessionView.CanRedo; } }
+        ToolStripItem[] ShareItemsFor(string kind) { return kind == "session" ? sessionView.ShareItems : kind == "video" ? videoView.ShareItems : shareImageItems; }
+        void SyncHistoryButtons()
+        {
+            if (videoMode && videoView != null) { undoBtn.Enabled = videoView.CanUndo || (annotating && Doc != null && Doc.CanUndo); redoBtn.Enabled = videoView.CanRedo || (annotating && Doc != null && Doc.CanRedo); }
+            else if (sessionMode && sessionView != null) { undoBtn.Enabled = sessionView.CanUndo; redoBtn.Enabled = sessionView.CanRedo; }
+        }
         void SetSessionMode(bool on)
         {
             sessionMode = on;
@@ -489,13 +497,13 @@ namespace SnapLite
             LayoutTrayBar();
             if (trayFilter != "all") items = items.Where(i => KindOf(i) == trayFilter).ToList();
             tray.Items.Clear(); tray.Items.AddRange(items); tray.Resync();
-            tray.CurrentDoc = sessionMode ? null : Doc; tray.CurrentPath = sessionMode && sessionView != null && sessionView.Doc != null ? sessionView.Doc.Path : Doc == null ? null : (Doc.ProjectPath ?? Doc.Path);
+            tray.CurrentDoc = sessionMode || videoMode ? null : Doc; tray.CurrentPath = videoMode ? videoView.Path : sessionMode && sessionView != null && sessionView.Doc != null ? sessionView.Doc.Path : Doc == null ? null : (Doc.ProjectPath ?? Doc.Path);
             tray.Invalidate();
         }
         static bool Same(string a, string b) { return a != null && b != null && string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase); }
         void OpenTrayItem(TrayItem t)
         {
-            if (t.Badge == "MP4" || t.Badge == "AVI") { new VideoDone(t.Path).Show(this); return; }
+            if (t.Badge == "MP4" || t.Badge == "AVI") { OpenVideo(t.Path); return; }
             if (t.Badge == "SESSION") { OpenSession(t.Path); return; }
             if (t.Doc != null) { OpenDoc(t.Doc); return; }
             try { OpenDoc(LoadAny(t.Path)); } catch (Exception ex) { Info("Could not open " + Path.GetFileName(t.Path) + ": " + ex.Message); }
@@ -522,6 +530,7 @@ namespace SnapLite
             if (!Dialogs.ConfirmDelete(this, saved ? "Delete" : "Discard", saved ? "Move " + what + " to the Recycle Bin?" : "Discard " + what + "? It has not been saved.", saved ? "Move to Recycle Bin" : "Discard")) return;
             if (saved && sessionMode && sessionView != null && sessionView.Doc != null && string.Equals(sessionView.Doc.Path, t.Path, StringComparison.OrdinalIgnoreCase))
             { sessionView.Doc.Dirty = false; SetSessionMode(false); }
+            if (saved && IsOpenVideo(t.Path)) { videoView.DiscardMarks(); SetVideoMode(false); }      // lets go of the file first
             var s = sessions.FirstOrDefault(x => t.Doc != null && ReferenceEquals(x.Doc, t.Doc)); if (s != null) { s.Doc.Dirty = false; CloseSession(s); }
             if (saved)
                 try { Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(t.Path, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin); LibraryStore.Forget(t.Path); RecentTray.Forget(t.Path); } catch (Exception ex) { Info(ex.Message); }
@@ -549,27 +558,34 @@ namespace SnapLite
             }
             catch { }
         }
+        // a picture's canvas, with the editor's tools, style and events on it
+        Session NewSession(Doc d)
+        {
+            var s = new Session { Doc = d, Canvas = new DocCanvas(d) { Location = Point.Empty } };
+            var c = s.Canvas; c.Style = style;
+            c.ZoomChanged += delegate { if (canvas == c) UpdateStatus(); };
+            c.SelectionChanged += delegate { if (canvas == c) OnSelectionChanged(); };
+            c.Message += delegate(string m) { Info(m); };
+            c.EditText += EditObjectText;
+            c.PickedUp += delegate       // a drawing tool picked up an existing object: show the Select tool as the active one, without cutting the drag short
+            {
+                if (canvas != c) return; activeTool = Tool.Select; foreach (var kv in toolBtns) kv.Value.Checked = kv.Key == Tool.Select;
+                if (moreBtn != null) { moreBtn.Text = "More"; moreBtn.Image = Icons.Get(Ic.Grid, Dpi.S(26), Theme.Ink); moreBtn.Tag = null; }
+                RebuildRight(); Info("Selected. Drag to move, use the handles to resize, press Delete to remove. Hold Alt to draw over an existing shape.");
+            };
+            c.ColorPicked += delegate(Color col, bool asFill) { if (asFill) style.Fill = col; else style.Stroke = col; StyleChanged(); RebuildRight(); Info("Picked " + ColorTranslator.ToHtml(col)); };
+            d.Changed += delegate { if (Doc == d) { Text = TitleText(); UpdateStatus(); } tray.Invalidate(); };
+            return s;
+        }
         public void OpenDoc(Doc d)
         {
             if (sessionMode) { if (!LeaveSession()) return; SetSessionMode(false); }
+            if (videoMode) { if (!LeaveVideo()) return; SetVideoMode(false); }
             if (libraryMode) SetMode(false);
             var s = sessions.FirstOrDefault(x => ReferenceEquals(x.Doc, d) || Same(x.Doc.Path, d.Path) && x.Doc.ProjectPath == d.ProjectPath || Same(x.Doc.ProjectPath, d.ProjectPath));
             if (s == null)
             {
-                s = new Session { Doc = d, Canvas = new DocCanvas(d) { Location = Point.Empty } };
-                var c = s.Canvas; c.Style = style;
-                c.ZoomChanged += delegate { if (canvas == c) UpdateStatus(); };
-                c.SelectionChanged += delegate { if (canvas == c) OnSelectionChanged(); };
-                c.Message += delegate(string m) { Info(m); };
-                c.EditText += EditObjectText;
-                c.PickedUp += delegate       // a drawing tool picked up an existing object: show the Select tool as the active one, without cutting the drag short
-                {
-                    if (canvas != c) return; activeTool = Tool.Select; foreach (var kv in toolBtns) kv.Value.Checked = kv.Key == Tool.Select;
-                    if (moreBtn != null) { moreBtn.Text = "More"; moreBtn.Image = Icons.Get(Ic.Grid, Dpi.S(26), Theme.Ink); moreBtn.Tag = null; }
-                    RebuildRight(); Info("Selected. Drag to move, use the handles to resize, press Delete to remove. Hold Alt to draw over an existing shape.");
-                };
-                c.ColorPicked += delegate(Color col, bool asFill) { if (asFill) style.Fill = col; else style.Stroke = col; StyleChanged(); RebuildRight(); Info("Picked " + ColorTranslator.ToHtml(col)); };
-                d.Changed += delegate { if (Doc == d) { Text = TitleText(); UpdateStatus(); } tray.Invalidate(); };
+                s = NewSession(d);
                 sessions.Add(s);
             }
             Switch(s);
@@ -640,13 +656,10 @@ namespace SnapLite
         LibraryView Lib() { if (library == null) { library = new LibraryView { Dock = DockStyle.Fill, Visible = false }; library.OpenRequested += delegate { SetMode(false); }; center.Controls.Add(library); } return library; }
         void CombineFiles() { var l = PickPictures("Choose two or more pictures"); if (l != null && l.Count > 1) Lib().Combine(l); else if (l != null) Info("Choose at least two pictures."); }
         void PdfFromFiles() { var l = PickPictures("Choose the pages, in order"); if (l != null && l.Count > 0) Lib().PdfExport(l); }
-        void OpenRecording(bool trim)
+        void OpenRecording()
         {
             using (var d = new OpenFileDialog { InitialDirectory = Settings.Folder, Filter = "Recordings|*.mp4;*.avi;*.gif" })
-            {
-                if (d.ShowDialog(this) != DialogResult.OK) return;
-                if (trim && !d.FileName.EndsWith(".gif", StringComparison.OrdinalIgnoreCase)) new TrimForm(d.FileName).ShowDialog(this); else new VideoDone(d.FileName).Show(this);
-            }
+                if (d.ShowDialog(this) == DialogResult.OK) OpenVideo(d.FileName);
         }
 
         // ------------------------------------------------------------ tools and the side panel
@@ -756,6 +769,15 @@ namespace SnapLite
             var p = Row(34); RowLabel(p, label, 5);
             var t = new ToggleSwitch(value) { Location = new Point(Dpi.S(84), Dpi.S(4)), AccessibleName = label };
             t.Toggled += delegate { set(t.Checked); S.Raise(); }; p.Controls.Add(t);
+        }
+        // a switch with a label too long for CheckRow's: the label takes the row, the switch sits at its end
+        void WideCheckRow(string label, bool value, Action<bool> set)
+        {
+            var p = Row(34);
+            var l = new Label { Text = label, AutoSize = false, ForeColor = Theme.InkSoft, Font = Theme.Body(10f), TextAlign = ContentAlignment.MiddleLeft, UseMnemonic = false };
+            var t = new ToggleSwitch(value) { AccessibleName = label };
+            Action place = delegate { t.Left = Math.Max(0, p.ClientSize.Width - t.Width - Dpi.S(6)); t.Top = Math.Max(0, (p.ClientSize.Height - t.Height) / 2); l.SetBounds(Dpi.S(5), 0, Math.Max(10, t.Left - Dpi.S(8)), p.ClientSize.Height); };
+            t.Toggled += delegate { set(t.Checked); }; p.Controls.Add(l); p.Controls.Add(t); p.Resize += delegate { place(); }; place();
         }
         void Hint(string text)
         {
@@ -867,8 +889,10 @@ namespace SnapLite
                 case "pen": Slider("Width", 1, 60, (int)S.Width, v => S.Width = v); break;
                 case "fill": Slider("Tolerance", 0, 255, S.Tolerance, v => S.Tolerance = v); break;
                 case "blur":
-                    ComboRow("Mode", new[] { "Pixelate", "Smooth" }, (int)S.Blur, i => S.Blur = (BlurKind)i);
-                    Slider("Strength", 2, 60, S.BlurStrength, v => S.BlurStrength = v); break;
+                    ComboRow("Mode", new[] { "Pixelate", "Smooth" }, (int)S.Blur, i => { S.Blur = (BlurKind)i; RefreshAutoBlur(); });
+                    Slider("Strength", 2, 60, S.BlurStrength, v => { S.BlurStrength = v; RefreshAutoBlur(); });
+                    WideCheckRow("Blur all text", HasAutoBlur, on => { BlurAllText(on); BeginInvoke((Action)RebuildPropsOnly); });
+                    Hint("Blurs each line of text found in the picture. Your own marks are left as they are."); break;
                 case "spot":
                     ComboRow("Shape", new[] { "Rectangle", "Rounded", "Ellipse" }, S.SpotKind == ShapeKind.Rect ? 0 : S.SpotKind == ShapeKind.Rounded ? 1 : 2, i => S.SpotKind = i == 0 ? ShapeKind.Rect : i == 1 ? ShapeKind.Rounded : ShapeKind.Ellipse);
                     Slider("Dim", 20, 235, S.SpotDim, v => S.SpotDim = v); break;
@@ -961,6 +985,7 @@ namespace SnapLite
         {
             if (canvas != null && canvas.Sel.Count > 0) canvas.PullStyleFromSelection();
             RebuildRight();
+            if (videoMode && videoView != null && canvas != null) videoView.ObjectsSelected(canvas.Sel);      // the green and red markers show when the selected mark shows
         }
         void RefreshLayers() { tray.Invalidate(); }
         void UpdateStatus()
@@ -980,9 +1005,11 @@ namespace SnapLite
                 sessLabel = new Label { AutoSize = false, ForeColor = Theme.Ink, TextAlign = ContentAlignment.MiddleRight, Font = Theme.BodyBold(9.5f), AutoEllipsis = true, Visible = false, AccessibleName = "Session name" };
                 trayBar.Controls.Add(sessLabel);
             }
-            var d = sessionMode && sessionView != null ? sessionView.Doc : null;
-            sessLabel.Visible = d != null;
-            foreach (Control c in new Control[] { zoomIcon, zoomBox, sizeBtn, effectsBtn, propsBtn }) if (c != null) c.Visible = d == null;
+            var d = sessionMode && sessionView != null ? sessionView.Doc : null; bool vid = videoMode && videoView != null;
+            sessLabel.Visible = d != null || vid;
+            foreach (Control c in new Control[] { zoomIcon, zoomBox, sizeBtn, effectsBtn, propsBtn }) if (c != null) c.Visible = d == null && !vid;
+            if (vid) { sessLabel.AccessibleName = "Video"; sessLabel.Text = videoView.Path == null ? "Saving your recording..." : "Video: " + Path.GetFileNameWithoutExtension(videoView.Path) + (videoView.Summary.Length > 0 ? "  ·  " + videoView.Summary : ""); LayoutTrayBar(); return; }
+            sessLabel.AccessibleName = "Session name";
             if (d != null) status.Text = "";      // a hint left over from the picture editor
             if (d != null) sessLabel.Text = "Session: " + d.Name + "  ·  " + d.Steps.Count + (d.Steps.Count == 1 ? " step" : " steps");
             LayoutTrayBar();
@@ -1057,6 +1084,24 @@ namespace SnapLite
             if (keyData == (Keys.Control | Keys.O)) { OpenFile(); return true; }
             if (keyData == (Keys.Control | Keys.L)) { SetMode(!libraryMode); return true; }
             if (sessionMode && !typing && keyData == (Keys.Control | Keys.S)) { sessionView.Save(); return true; }
+            if (videoMode && !typing)
+            {
+                if (keyData == (Keys.Control | Keys.Z)) { UndoVideoStep(); return true; }
+                if (keyData == (Keys.Control | Keys.Y) || keyData == (Keys.Control | Keys.Shift | Keys.Z)) { RedoVideoStep(); return true; }
+                if (annotating)
+                {
+                    // drawing on the video: the picture tools' keys work as they do on a picture; Space plays, and the arrow keys step a frame while no mark is picked
+                    if (keyData == Keys.Space) { videoView.TogglePlay(); return true; }
+                    if (canvas != null && canvas.Sel.Count == 0 && (keyData == Keys.Left || keyData == Keys.Right || keyData == (Keys.Shift | Keys.Left) || keyData == (Keys.Shift | Keys.Right) || keyData == Keys.Home || keyData == Keys.End) && videoView.HandleKey(keyData)) return true;
+                    if (keyData == (Keys.Control | Keys.S) || keyData == (Keys.Control | Keys.Shift | Keys.S) || keyData == (Keys.Control | Keys.E) || keyData == (Keys.Control | Keys.W) || keyData == (Keys.Control | Keys.P)) return true;      // those are for pictures
+                }
+                else
+                {
+                    if (keyData == (Keys.Control | Keys.C) || keyData == (Keys.Control | Keys.Shift | Keys.C)) { videoView.CopyFrame(); return true; }
+                    if (videoView.HandleKey(keyData)) return true;
+                    return base.ProcessCmdKey(ref msg, keyData);
+                }
+            }
             if (typing || cur == null || libraryMode || sessionMode) return base.ProcessCmdKey(ref msg, keyData);
             if (keyData == (Keys.Control | Keys.Z)) { Doc.Undo(); canvas.Sel.Clear(); OnSelectionChanged(); return true; }
             if (keyData == (Keys.Control | Keys.Y) || keyData == (Keys.Control | Keys.Shift | Keys.Z)) { Doc.Redo(); canvas.Sel.Clear(); OnSelectionChanged(); return true; }
