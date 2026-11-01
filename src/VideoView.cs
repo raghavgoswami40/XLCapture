@@ -93,7 +93,7 @@ namespace SnapLite
             tips.SetToolTip(next, "Forward one frame (Right arrow; Shift: one second)"); tips.SetToolTip(cutBtn, "Cut: put a green and a red marker next to the pointer, then drag them round the part (I and O set them at the pointer)");
             tips.SetToolTip(frameBtn, "Take this frame as a picture to edit");
             addTile = new AddTile { AccessibleName = "Add videos" }; addTile.Click += delegate { Focus(); AddVideos(); };
-            tips.SetToolTip(addTile, "Join more videos to this one, from the XLCapture library or from this computer");
+            tips.SetToolTip(addTile, "Join more videos to this one, from the XL-Capture library or from this computer");
             // what Cut offers: the part between the markers
             cutInfo = new Label { AutoSize = false, ForeColor = Theme.Ink, Font = Theme.Semi(10f), TextAlign = ContentAlignment.MiddleLeft, Visible = false, AccessibleRole = AccessibleRole.StatusBar };
             btnCutOut = new FlatButton("Cut out", false) { Icon = Ic.Cut, Visible = false }; btnCutOut.Click += delegate { Edit(EditKind.Cut); };
@@ -627,7 +627,7 @@ namespace SnapLite
         {
             if (!opened || busy) return;
             var m = new ContextMenuStrip { Renderer = new ThemeRenderer(), Font = Theme.Body(9.5f) };
-            m.Items.Add("From the XLCapture library...", Icons.Get(Ic.Library, Dpi.S(18), Theme.Ink), delegate { AddFromLibrary(); });
+            m.Items.Add("From the XL-Capture library...", Icons.Get(Ic.Library, Dpi.S(18), Theme.Ink), delegate { AddFromLibrary(); });
             m.Items.Add("From this computer...", Icons.Get(Ic.Folder, Dpi.S(18), Theme.Ink), delegate { AddFromComputer(); });
             m.Show(addTile, new Point(Dpi.S(16), Dpi.S(16)));
         }

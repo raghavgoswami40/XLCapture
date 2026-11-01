@@ -626,7 +626,7 @@ namespace SnapLite
         public static int MenuShot(string[] args)
         {
             var f = new Form { Text = "menu test", StartPosition = FormStartPosition.Manual, Location = new Point(60, 60), ClientSize = new Size(640, 420), BackColor = Color.White, TopMost = true };
-            var combo = new ThemedCombo { Location = new Point(330, 30), Width = 220 }; combo.Items.AddRange(new object[] { "XLCapture Editor", "Default video player", "Folder only", "Another choice" }); combo.SelectedIndex = 1; f.Controls.Add(combo);
+            var combo = new ThemedCombo { Location = new Point(330, 30), Width = 220 }; combo.Items.AddRange(new object[] { "XL-Capture Editor", "Default video player", "Folder only", "Another choice" }); combo.SelectedIndex = 1; f.Controls.Add(combo);
             var m = new ContextMenuStrip { Renderer = new ThemeRenderer(), Font = Theme.Body(9.5f), ShowItemToolTips = true };
             m.Items.Add(new ToolStripMenuItem("Duplicate screenshot")); m.Items.Add(new ToolStripMenuItem("Merge with previous") { Enabled = false }); m.Items.Add(new ToolStripSeparator());
             m.Items.Add(new ToolStripMenuItem("Show boxes") { Checked = true }); m.Items.Add(new ToolStripMenuItem("Show text on screenshots")); m.Items.Add(new ToolStripSeparator()); m.Items.Add(new ToolStripMenuItem("Delete screenshot"));
@@ -977,7 +977,7 @@ namespace SnapLite
             run("recpanel", delegate { RecordingPanel.PreviewSteps = 14; RecordingPanel.PreviewLast = "Click \"Save\" button"; using (var f = new RecordingPanel(Screen.PrimaryScreen)) f.ShowDialog(host); RecordingPanel.PreviewSteps = null; RecordingPanel.PreviewLast = null; });
             run("videocountdown", delegate { VideoCountdown.Run(new Rectangle(300, 260, 640, 360), 7); });
             run("videocountdown-small", delegate { VideoCountdown.Run(new Rectangle(400, 300, 160, 100), 3); });
-            run("combine", delegate { using (var f = new CombineForm(@"C:\Users\Someone\Pictures\XLCapture\Recording 2026-10-29 12.03.04.mp4", 32.4, new List<string> { @"D:\Videos\Intro.mp4", @"C:\Users\Someone\Pictures\XLCapture\Recording 2026-10-28 16.20.11.mp4" })) f.ShowDialog(host); });
+            run("combine", delegate { using (var f = new CombineForm(@"C:\Users\Someone\Pictures\XL-Capture\Recording 2026-10-29 12.03.04.mp4", 32.4, new List<string> { @"D:\Videos\Intro.mp4", @"C:\Users\Someone\Pictures\XL-Capture\Recording 2026-10-28 16.20.11.mp4" })) f.ShowDialog(host); });
             run("libraryvideos", delegate { using (var f = new LibraryVideoPicker(null)) f.ShowDialog(host); });
             run("videopanel", delegate { VideoPanel.PreviewTime = TimeSpan.FromSeconds(134); using (var f = new VideoPanel(Screen.PrimaryScreen)) f.ShowDialog(host); VideoPanel.PreviewTime = null; });
             var doc = new Doc(new Bitmap(800, 500)) { Name = "t" }; var ed = EditorForm.Show(doc); Application.DoEvents();
@@ -1023,7 +1023,7 @@ namespace SnapLite
             chk("the shared file is not a plain session (starts with XLCSHR01)", System.Text.Encoding.ASCII.GetString(head) == "XLCSHR01");
             chk("the plain session reader refuses it (magic differs)", System.Text.Encoding.ASCII.GetString(head) != "CTSESS01");
             var back = SessionDoc.Load(shared);
-            chk("XLCapture opens it: same steps and name", back.Steps.Count == doc.Steps.Count && back.Name == "Shared test");
+            chk("XL-Capture opens it: same steps and name", back.Steps.Count == doc.Steps.Count && back.Name == "Shared test");
             chk("the moved text position survives", back.Steps[0].TextPos.HasValue && Math.Abs(back.Steps[0].TextPos.Value.X - 333) < 0.01f && Math.Abs(back.Steps[0].TextPos.Value.Y - 222) < 0.01f);
             chk("the screenshots survive", SessionDoc.PictureOf(back.Groups()[0]) != null && SessionDoc.PictureOf(back.Groups()[0]).Length > 100);
             var tb = back.TextBox(back.Steps[0], 1600, 900); chk("the text label sits where it was moved to", tb.HasValue && Math.Abs(tb.Value.X - 333) < 1);

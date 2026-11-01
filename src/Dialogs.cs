@@ -228,7 +228,7 @@ namespace SnapLite
         public static bool ConfirmSharedRun(IWin32Window owner, string path)
         {
             if (path == null || !path.EndsWith(SessionDoc.ShareExt, StringComparison.OrdinalIgnoreCase)) return true;
-            return MessageBox.Show(owner, "This session was shared with you. When it runs, XLCapture clicks and types in your own apps by itself.\r\n\r\nRun it only if you know who made it and what it does.\r\n\r\nRun it?",
+            return MessageBox.Show(owner, "This session was shared with you. When it runs, XL-Capture clicks and types in your own apps by itself.\r\n\r\nRun it only if you know who made it and what it does.\r\n\r\nRun it?",
                 "Run a shared session", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
         }
 

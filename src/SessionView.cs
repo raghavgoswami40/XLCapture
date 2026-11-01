@@ -156,7 +156,7 @@ namespace SnapLite
             screenMenu.Items.Add(new ToolStripSeparator());
             bDelScreen = MenuItem(screenMenu, "Delete screenshot", "Delete this screen and all its steps (Undo brings it back)", DeleteScreen);
             var exportMenu = NewMenu();
-            MenuItem(exportMenu, "Share session...", "Save a copy that only XLCapture can open, to send to a colleague", ShareSession);
+            MenuItem(exportMenu, "Share session...", "Save a copy that only XL-Capture can open, to send to a colleague", ShareSession);
             exportMenu.Items.Add(new ToolStripSeparator());
             bPics = MenuItem(exportMenu, "Pictures...", "Save every screen, marked up, as PNG files", ExportPictures);
             bPdf = MenuItem(exportMenu, "PDF guide...", "One page per screen with its numbered steps", ExportPdf);
@@ -665,11 +665,11 @@ namespace SnapLite
         {
             if (Doc == null || Doc.Steps.Count == 0) { Say("There is nothing to share yet."); return; }
             Directory.CreateDirectory(Settings.Folder);
-            using (var d = new SaveFileDialog { Title = "Share session", Filter = "XLCapture shared session|*" + SessionDoc.ShareExt, DefaultExt = "xlsession", AddExtension = true, InitialDirectory = Settings.Folder,
+            using (var d = new SaveFileDialog { Title = "Share session", Filter = "XL-Capture shared session|*" + SessionDoc.ShareExt, DefaultExt = "xlsession", AddExtension = true, InitialDirectory = Settings.Folder,
                 FileName = string.Join("_", (Doc.Name ?? "session").Split(Path.GetInvalidFileNameChars())) })
             {
                 if (d.ShowDialog(FindForm()) != DialogResult.OK) return;
-                try { Doc.SaveShared(d.FileName); Say("Saved " + Path.GetFileName(d.FileName) + ". Send it to a colleague: other programs cannot read it and XLCapture opens it (File > Open). It is a lock against casual use, not strong security: do not rely on it for secrets."); }
+                try { Doc.SaveShared(d.FileName); Say("Saved " + Path.GetFileName(d.FileName) + ". Send it to a colleague: other programs cannot read it and XL-Capture opens it (File > Open). It is a lock against casual use, not strong security: do not rely on it for secrets."); }
                 catch (Exception ex) { Say("Could not save the shared session: " + ex.Message); }
             }
         }

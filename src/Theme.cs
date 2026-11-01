@@ -195,7 +195,7 @@ namespace SnapLite
         public static Icon Get()
         {
             if (icon != null) return icon;
-            icon = Brand.Icon; if (icon != null) return icon;          // the XLCapture mark, built in
+            icon = Brand.Icon; if (icon != null) return icon;          // the XL-Capture mark, built in
             using (var bmp = new Bitmap(32, 32))
             {
                 using (var g = Graphics.FromImage(bmp))

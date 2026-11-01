@@ -74,12 +74,13 @@ namespace SnapLite
             bool created;
             using (var m = new Mutex(true, "SnapLite.SingleInstance.v2", out created))
             {
-                if (!created) { MessageBox.Show("XLCapture is already running. Look for its icon in the system tray.", "XLCapture"); return 0; }
-                // the program used to start with Windows as "SnapLite": move that entry to the new name and path
+                if (!created) { MessageBox.Show("XL-Capture is already running. Look for its icon in the system tray.", "XL-Capture"); return 0; }
+                // the program used to start with Windows as "SnapLite", then "XLCapture": move that entry to the new name and path
                 try
                 {
                     using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
-                        if (k != null && k.GetValue("SnapLite") != null) { k.DeleteValue("SnapLite", false); k.SetValue("XLCapture", "\"" + Application.ExecutablePath + "\" --tray"); }
+                        foreach (string old in new[] { "SnapLite", "XLCapture" })
+                            if (k != null && k.GetValue(old) != null) { k.DeleteValue(old, false); k.SetValue("XL-Capture", "\"" + Application.ExecutablePath + "\" --tray"); }
                 }
                 catch { }
                 // the capture window is laid out in the startup scale and stretched by Windows on a monitor with another scale (like the editor); its window is made here so it keeps that

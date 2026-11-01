@@ -1,0 +1,30 @@
+{
+  "name": "xl-capture",
+  "productName": "XL-Capture",
+  "private": true,
+  "version": "1.4.0",
+  "description": "XL-Capture by XLYOUR: capture the screen, record video and mark up screenshots on a Mac.",
+  "author": {
+    "name": "XLYOUR"
+  },
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "app": "npm run build && electron .",
+    "dist:mac": "npm run build && node scripts/package-mac.mjs"
+  },
+  "devDependencies": {
+    "@electron/asar": "3.4.1",
+    "@electron/get": "5.1.0",
+    "electron": "45.2.0",
+    "jszip": "3.10.2",
+    "plist": "3.1.0",
+    "typescript": "7.0.2",
+    "vite": "8.3.5"
+  },
+  "dependencies": {
+    "uiohook-napi": "^1.5.5"
+  }
+}

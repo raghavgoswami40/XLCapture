@@ -292,7 +292,7 @@ namespace SnapLite
         }
         public void PdfExport(List<string> sel)
         {
-            using (var d = new SaveFileDialog { Filter = "PDF document|*.pdf", FileName = "XLCapture " + DateTime.Now.ToString("yyyy-MM-dd"), InitialDirectory = Settings.Folder })
+            using (var d = new SaveFileDialog { Filter = "PDF document|*.pdf", FileName = "XL-Capture " + DateTime.Now.ToString("yyyy-MM-dd"), InitialDirectory = Settings.Folder })
             {
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 var pics = sel.Select(Pic).Where(b => b != null).ToList();
@@ -306,7 +306,7 @@ namespace SnapLite
         public readonly LibraryView View;
         public LibraryForm()
         {
-            Text = "XLCapture - Library"; Icon = AppIcon.Get(); BackColor = Theme.Paper; StartPosition = FormStartPosition.CenterScreen;
+            Text = "XL-Capture - Library"; Icon = AppIcon.Get(); BackColor = Theme.Paper; StartPosition = FormStartPosition.CenterScreen;
             var wa = Screen.PrimaryScreen.WorkingArea; ClientSize = new Size(Math.Min(wa.Width - 80, Dpi.S(1180)), Math.Min(wa.Height - 100, Dpi.S(740)));
             View = new LibraryView { Dock = DockStyle.Fill }; Controls.Add(View);
         }

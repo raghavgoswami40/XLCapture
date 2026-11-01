@@ -1,4 +1,4 @@
-﻿# Builds XLCapture to a side folder (so a running XLCapture is never in the way) and runs every dev check, with the user's
+﻿# Builds XL-Capture to a side folder (so a running XL-Capture is never in the way) and runs every dev check, with the user's
 # settings file backed up first and put back afterwards. Pictures of the dialogs and windows are left in <work>\shots.
 #   powershell -ExecutionPolicy Bypass -File tools\verify.ps1            run everything
 #   powershell -ExecutionPolicy Bypass -File tools\verify.ps1 -SkipBuild reuse the build from the last run
@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 if (-not $Work) { $Work = Join-Path $env:LOCALAPPDATA "SnapLite\verify" }
 New-Item -ItemType Directory -Force $Work | Out-Null
-$exe = Join-Path $Work "XLCapture.exe"; $shots = Join-Path $Work "shots"; $data = Join-Path $Work "data"
+$exe = Join-Path $Work "XL-Capture.exe"; $shots = Join-Path $Work "shots"; $data = Join-Path $Work "data"
 New-Item -ItemType Directory -Force $shots, $data | Out-Null
 $results = New-Object System.Collections.ArrayList
 function Note($name, $ok, $detail) { [void]$results.Add([pscustomobject]@{ Check = $name; Result = $(if ($ok) { 'PASS' } else { 'FAIL' }); Detail = $detail }) }

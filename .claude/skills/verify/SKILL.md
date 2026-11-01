@@ -1,11 +1,11 @@
 ---
 name: verify
-description: Build XLCapture and run every dev check (editor and session functions, shape pick-up, shared sessions, editor opens, every dialog photographed, menus, capture window) with the user's settings backed up and restored, then review the pictures for clipped text or buttons. Use after any change to XLCapture's code, before telling the user it works, and before a release.
+description: Build XL-Capture and run every dev check (editor and session functions, shape pick-up, shared sessions, editor opens, every dialog photographed, menus, capture window) with the user's settings backed up and restored, then review the pictures for clipped text or buttons. Use after any change to XL-Capture's code, before telling the user it works, and before a release.
 ---
 
 # verify
 
-One command checks XLCapture end to end without touching the user's running copy or their settings.
+One command checks XL-Capture end to end without touching the user's running copy or their settings.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File "tools\verify.ps1"
@@ -15,7 +15,7 @@ Run it from the SnapLite folder (the one holding `build.ps1`). It takes a few mi
 
 ## What it does
 
-1. Builds to `%LOCALAPPDATA%\SnapLite\verify\XLCapture.exe`, a side copy, so a running XLCapture never blocks it.
+1. Builds to `%LOCALAPPDATA%\SnapLite\verify\XL-Capture.exe`, a side copy, so a running XL-Capture never blocks it.
 2. Backs up `%APPDATA%\SnapLite\settings.txt` and puts it back at the end, even if a check fails (the checks change the saved sessions folder).
 3. Runs each check with a time limit, deletes the old log first (a stale log must never count as a pass) and reports PASS or FAIL with the first failing line.
 4. Leaves pictures in `%LOCALAPPDATA%\SnapLite\verify\shots`.
@@ -31,5 +31,5 @@ Checks: `--editor-test` (session editor, cropping, steps, undo, export; needs th
 
 ## Do not
 
-- Do not stop or restart the user's running XLCapture to run these checks; that is a separate step and only on their say-so.
+- Do not stop or restart the user's running XL-Capture to run these checks; that is a separate step and only on their say-so.
 - Do not run the checks with the real settings folder; the script handles the backup.

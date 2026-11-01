@@ -105,7 +105,7 @@ namespace SnapLite
     }
 
     // A project file holds its drawn objects in .NET's binary format, which can build any type named in the file. A crafted .snapl
-    // could therefore run code when opened. This binder lets the reader create only XLCapture's own object classes and the few plain
+    // could therefore run code when opened. This binder lets the reader create only XL-Capture's own object classes and the few plain
     // .NET types they contain; anything else is refused. Files saved before the program was renamed name the assembly "SnapLite".
     sealed class ProjectBinder : System.Runtime.Serialization.SerializationBinder
     {
@@ -126,7 +126,7 @@ namespace SnapLite
         {
             Type t = null;
             try { t = Type.GetType(Remap(typeName) + ", " + Remap(assemblyName), false); } catch { }
-            if (!Allowed(t)) throw new System.Runtime.Serialization.SerializationException("This project file contains data that XLCapture does not accept (" + typeName + "), so it was not opened.");
+            if (!Allowed(t)) throw new System.Runtime.Serialization.SerializationException("This project file contains data that XL-Capture does not accept (" + typeName + "), so it was not opened.");
             return t;
         }
     }
@@ -137,7 +137,7 @@ namespace SnapLite
         static MemoryStream ReadLimited(Stream s, long max)
         {
             var ms = new MemoryStream(); var buf = new byte[81920]; int n; long total = 0;
-            while ((n = s.Read(buf, 0, buf.Length)) > 0) { total += n; if (total > max) throw new InvalidDataException("This project file is larger than XLCapture accepts."); ms.Write(buf, 0, n); }
+            while ((n = s.Read(buf, 0, buf.Length)) > 0) { total += n; if (total > max) throw new InvalidDataException("This project file is larger than XL-Capture accepts."); ms.Write(buf, 0, n); }
             ms.Position = 0; return ms;
         }
         public const string Ext = ".snapl";
@@ -181,7 +181,7 @@ namespace SnapLite
             using (var zip = new ZipArchive(fs, ZipArchiveMode.Read))
             {
                 Bitmap baseImg;
-                var eb = zip.GetEntry("base.png"); if (eb == null) throw new InvalidDataException("This is not an XLCapture project: it has no picture."); using (var s = eb.Open()) using (var ms = ReadLimited(s, 512L << 20)) using (var im = Image.FromStream(ms)) baseImg = new Bitmap(im);
+                var eb = zip.GetEntry("base.png"); if (eb == null) throw new InvalidDataException("This is not an XL-Capture project: it has no picture."); using (var s = eb.Open()) using (var ms = ReadLimited(s, 512L << 20)) using (var im = Image.FromStream(ms)) baseImg = new Bitmap(im);
                 var doc = new Doc(baseImg) { Path = path, ProjectPath = path, Name = System.IO.Path.GetFileNameWithoutExtension(path) };
                 var eo = zip.GetEntry("objects.bin");
                 if (eo != null)
@@ -259,7 +259,7 @@ namespace SnapLite
             if (path == null || saveAs)
             {
                 Directory.CreateDirectory(Settings.Folder);
-                using (var d = new SaveFileDialog { InitialDirectory = Settings.Folder, FileName = Doc.Name, Filter = "XLCapture project|*.snapl" })
+                using (var d = new SaveFileDialog { InitialDirectory = Settings.Folder, FileName = Doc.Name, Filter = "XL-Capture project|*.snapl" })
                 {
                     if (d.ShowDialog(this) != DialogResult.OK) return;
                     path = d.FileName;

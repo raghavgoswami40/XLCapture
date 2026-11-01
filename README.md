@@ -1,28 +1,28 @@
-# XLCapture
+# XL-Capture
 
-> XLCapture was called SnapLite until now. The program is `XLCapture.exe` and every window, message and menu says XLCapture. Your settings, presets and library still live in the `SnapLite` folders under AppData, and sessions in your Pictures\SnapLite folder, so nothing you had is lost; the project folder keeps its name too.
+> XL-Capture was called SnapLite until now. The program is `XL-Capture.exe` and every window, message and menu says XL-Capture. Your settings, presets and library still live in the `SnapLite` folders under AppData, and sessions in your Pictures\SnapLite folder, so nothing you had is lost; the project folder keeps its name too.
 
 A local screen-capture, recording and annotation app for Windows. Original code, no installs,
 no network use, no accounts. Built with the C# compiler that ships with Windows:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build.ps1      # makes XLCapture.exe from src\*.cs
+powershell -ExecutionPolicy Bypass -File build.ps1      # makes XL-Capture.exe from src\*.cs
 ```
 
-Run `XLCapture.exe`. It opens the capture window and keeps an icon in the system tray
-(`XLCapture.exe --tray` starts it hidden). Captures are saved to `Pictures\XLCapture`.
+Run `XL-Capture.exe`. It opens the capture window and keeps an icon in the system tray
+(`XL-Capture.exe --tray` starts it hidden). Captures are saved to `Pictures\XL-Capture`.
 
 ## Two windows, laid out like Snagit
 
 **Capture window**: All-in-One / Image / Video / Sessions tabs on the left; a card with two
 headed columns (Capture: Selection, Effects and Share; Options: Preview in editor, Copy to clipboard,
 Cursor and Time delay); the round Capture button (red Record on the Video and Sessions tabs) with its
-hotkey shown as keys, and Reset tab under it; Presets, Save preset and "Open XLCapture Editor" along the bottom.
+hotkey shown as keys, and Reset tab under it; Presets, Save preset and "Open XL-Capture Editor" along the bottom.
 All-in-One: click a window or drag an area, then choose Image, Video, GIF, Scroll, Panorama or Text.
 The pick screen is the same for All-in-One, Region, Scrolling window, Panorama, Video, GIF and Sessions: the window or pane under the pointer is highlighted (a browser shows just its page), a click takes it, a drag takes the area drawn, the wheel steps to a larger or smaller area, and F takes the whole monitor.
 Screen Draw is not built yet and is not shown; Camera and System audio are greyed out when no device is found.
 
-**XLCapture Editor**: menu bar; a ribbon with Editor / Library / Capture / Create, the centred tool group
+**XL-Capture Editor**: menu bar; a ribbon with Editor / Library / Capture / Create, the centred tool group
 (Favorites, Arrow, Text, Callout, Shape, Stamp, Fill, Move, Selection, More, Undo, Redo) and Copy /
 Share; Quick Styles (with themes) and Tool Properties on the right, or Effects; a bottom bar with Hide
 Recent, Tag, zoom, image size, Effects and Properties; and the recent-captures tray. One window: clicking
@@ -67,7 +67,7 @@ compiles, but I did not exercise it by hand (mouse-driven flows in particular). 
 | Stop opens the editor at once ("Saving your recording...") and the video plays there as soon as it is saved. Saving is about 5 times faster than before: the MP4 is made on the graphics card's encoder, with the microphone and system sound mixed into the recording itself (8 seconds of 1080p: about 2 seconds from Stop to a playable video, down from about 10) | Tested (timing at 1080p, with and without sound) |
 | The video view is laid out like Snagit's: a card under the video with a plain timeline and a pointer, sound, frame back / forward, play, **Cut** and take-this-frame, and **Add videos** on the right. Space plays, the arrows step a frame (Shift: a second) | Tested (opens, plays, steps) |
 | **Cut** puts a green and a red marker next to the pointer (I and O also put them at the pointer); drag them round a part, then **Cut out**, **Keep only this** or **Save as new video**. Cut, trim and join change the file in place and Undo / Redo (Ctrl+Z / Ctrl+Y) put the earlier version back. Share: save a copy, frame as a picture to edit, copy this frame, open in video player, show in folder | Tested (cut, trim, new video, undo, redo, frame) |
-| **Add videos**: join videos from the XLCapture library or from this computer, put them in order (move up / down, remove), and the joined video replaces the open one (undoable). A video of another size is scaled to the first one's | Tested (joined 2 videos of different sizes, undo) |
+| **Add videos**: join videos from the XL-Capture library or from this computer, put them in order (move up / down, remove), and the joined video replaces the open one (undoable). A video of another size is scaled to the first one's | Tested (joined 2 videos of different sizes, undo) |
 | **Lines on the timeline** show what has been changed in a video: amber where a cut was made, grey where another video was joined on, and teal (a line where it starts and a bar for as long as it shows) for each shape or blur, whether still to be put on the video or already on it. Hover a line to read what it is. They follow undo and redo and move when a cut or trim shifts the video, and go when another video is opened | Tested (cut, join and marks leave lines; undo takes them off) |
 | The recent tray and the Library show an MP4's first picture, not a black tile | Tested (tray) |
 | **Shape** on the video's own page: pressing Shape (beside Cut) switches the picture tools above on (Fill, the pixel selections and Crop stay grey, as they change pixels) and shows the properties panel. The video plays on the picture editor's canvas, so whatever is drawn (shapes, arrows, text, callouts, **blur**) shows over the video while it plays. Each mark shows for its own part of the video: pick a mark and the green and red markers appear on the video's timeline with its times (drag them), or put Cut's markers round a part first; a new mark shows for 3 seconds from the pointer otherwise. No Apply button: the marks are put on the video itself when you leave the video (it asks: Yes puts them on, No leaves them off) or from Share > Put the shapes and blurs on the video now; Undo takes them off the file and brings them back to draw on. Magnify and Spotlight cannot go on a video | Tested (tools switch on and off, marks live while paused and playing, markers follow the picked mark, burnt into the file for their own time only, undo brings them back) |
@@ -124,6 +124,18 @@ Studied with REA from the ClickTrail desktop app, then rebuilt natively.
 - Trimming is quick (the graphics card's encoder); cutting out a part from the middle and joining videos re-encode through Windows' slower editing engine, about a second per second of video. A GIF opens as a picture, not in the video view. A recording kept as AVI is trimmed into a new MP4 beside it, without undo.
 - The recorder falls back to an `.avi` if Windows cannot encode MP4.
 - Targets 64-bit Windows 10/11 with .NET Framework 4.8 (already installed).
+
+## Mac version
+
+The `mac` folder holds XL-Capture for Mac: a separate Electron app (pictures, video recording with a panel, session
+recording and its editor, the picture editor and library), laid out like this app's capture window, built on Windows into zips for Apple-chip and Intel Macs. See `mac\README.md` for what it does,
+how to install it and what it does not do yet.
+
+## The name
+
+The app was called XLCapture before 1.3; it is now XL-Capture (`XL-Capture.exe`). The installer removes the old
+program, shortcuts and Windows entries. Captures, settings (`%APPDATA%\SnapLite`) and shared sessions are untouched,
+and sessions shared from older versions still open.
 
 ## How it was designed
 

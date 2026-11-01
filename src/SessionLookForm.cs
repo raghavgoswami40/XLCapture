@@ -22,7 +22,7 @@ namespace SnapLite
         static readonly string[] Weights = { "regular", "semibold", "bold" }, WeightNames = { "Regular", "Semibold", "Bold" };
         // name, box, number, text: a preset sets all three colours at once. One the person saves also holds the font, its size and its weight (7 parts); the built-in ones leave the font alone.
         static readonly string[][] BuiltIn = {
-            new[] { "XLCapture red", "#D62B2B", "#D62B2B", "#1B1B1B" }, new[] { "Gold and charcoal", "#FFC300", "#282928", "#282928" }, new[] { "Blue", "#2563EB", "#2563EB", "#16294D" },
+            new[] { "XL-Capture red", "#D62B2B", "#D62B2B", "#1B1B1B" }, new[] { "Gold and charcoal", "#FFC300", "#282928", "#282928" }, new[] { "Blue", "#2563EB", "#2563EB", "#16294D" },
             new[] { "Green", "#16A34A", "#16A34A", "#14391F" }, new[] { "Charcoal", "#282928", "#282928", "#282928" } };
         static List<string[]> AllPresets() { var l = new List<string[]>(BuiltIn); l.AddRange(Settings.ColorPresets); return l; }
         static Color Html(string s) { try { return ColorTranslator.FromHtml(s); } catch { return Color.Black; } }

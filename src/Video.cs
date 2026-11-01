@@ -412,7 +412,7 @@ namespace SnapLite
         {
             var f = Winrt.Wait(StorageFile.GetFileFromPathAsync(path)); var clip = Winrt.Wait(MediaClip.CreateFromFileAsync(f)); return clip.OriginalDuration;
         }
-        // the clip's frames per second (15 for XLCapture's own recordings)
+        // the clip's frames per second (15 for XL-Capture's own recordings)
         public static int FrameRate(MediaClip clip)
         {
             var fr = clip.GetVideoEncodingProperties().FrameRate; return fr.Denominator == 0 || fr.Numerator == 0 ? 15 : (int)Math.Max(1, Math.Min(120, Math.Round(fr.Numerator / (double)fr.Denominator)));
@@ -738,7 +738,7 @@ namespace SnapLite
             lock (Marks) Marks.Clear(); Since.Restart();
             bool haveAudio, haveSys; Halt(out haveAudio, out haveSys); Mark("capture ended, microphone and controls closed");
             if (Settings.VidOpenIn == "editor") EditorForm.ShowVideoSaving();      // the editor is open at once, saying what it is waiting for
-            ThreadPool.QueueUserWorkItem(delegate { try { Finish(haveAudio, haveSys); } catch (Exception ex) { Post(delegate { EditorForm.EndVideoSaving(); MessageBox.Show("The recording could not be saved: " + ex.Message, "XLCapture"); }); } });
+            ThreadPool.QueueUserWorkItem(delegate { try { Finish(haveAudio, haveSys); } catch (Exception ex) { Post(delegate { EditorForm.EndVideoSaving(); MessageBox.Show("The recording could not be saved: " + ex.Message, "XL-Capture"); }); } });
         }
         static void Post(Action a) { if (Hub.Instance != null) { try { Hub.Instance.BeginInvoke(a); } catch { } } }
 

@@ -30,11 +30,11 @@ $text = [IO.File]::ReadAllText($brand, $utf8); $bak = $text
 try { & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here "build-setup.ps1"); if ($LASTEXITCODE -ne 0) { throw "The installer did not build." } }
 catch { [IO.File]::WriteAllText($brand, $bak, $utf8); throw }
 
-$dist = Join-Path $here "dist"; $setup = Join-Path $dist "XLCapture-Setup-$Version.exe"
+$dist = Join-Path $here "dist"; $setup = Join-Path $dist "XL-Capture-Setup-$Version.exe"
 if (-not (Test-Path $setup)) { throw "The installer is missing: $setup" }
 $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
 $md = @"
-# XLCapture $Version
+# XL-Capture $Version
 
 Released $(Get-Date -Format 'd MMMM yyyy')
 
@@ -42,7 +42,7 @@ Released $(Get-Date -Format 'd MMMM yyyy')
 $($Notes.Trim())
 
 ## Install
-Run ``XLCapture-Setup-$Version.exe``. It installs for you only, no administrator rights needed, and replaces an older version. Your captures, sessions and settings are kept.
+Run ``XL-Capture-Setup-$Version.exe``. It installs for you only, no administrator rights needed, and replaces an older version. Your captures, sessions and settings are kept.
 
 SHA-256 of the installer: ``$hash``
 "@

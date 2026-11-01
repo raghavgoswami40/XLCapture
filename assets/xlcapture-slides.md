@@ -1,18 +1,18 @@
 ---
 name: xlcapture-slides
-description: Build the PowerPoint slide pack for one activity (or several) from XLCapture "slide pack" folders (slides.json plus slide-NN.png and the Ventia template), using the bundled build_deck.py. Use when the user points at a folder that holds slides.json from XLCapture's Export > Slide pack for Claude, or asks to "build the slides", "make the slide pack" or "make the deck" for a recorded activity or session.
+description: Build the PowerPoint slide pack for one activity (or several) from XL-Capture "slide pack" folders (slides.json plus slide-NN.png and the Ventia template), using the bundled build_deck.py. Use when the user points at a folder that holds slides.json from XL-Capture's Export > Slide pack for Claude, or asks to "build the slides", "make the slide pack" or "make the deck" for a recorded activity or session.
 ---
 <!-- xlcapture-skill: 3 -->
 
 # xlcapture-slides
 
-XLCapture records an activity (a task-by-task procedure such as "Setup InEight Billings") and exports a **slide pack folder**. The deck is built by `build_deck.py`, which sits next to this file (`~/.claude/skills/xlcapture-slides/build_deck.py`). It does the layout deterministically, on the client's template, the way Ventia's completed decks are laid out. Your job is to run it with the right inputs, fill in the one thing it cannot see (the highlight on the process diagram), check the result and report.
+XL-Capture records an activity (a task-by-task procedure such as "Setup InEight Billings") and exports a **slide pack folder**. The deck is built by `build_deck.py`, which sits next to this file (`~/.claude/skills/xlcapture-slides/build_deck.py`). It does the layout deterministically, on the client's template, the way Ventia's completed decks are laid out. Your job is to run it with the right inputs, fill in the one thing it cannot see (the highlight on the process diagram), check the result and report.
 
 ## What the deck looks like
 
 - Cover (process code and title, author), then for each activity: a divider slide (activity number such as `02`, activity title, process), a process diagram slide when the pack has `diagram.png` (the activity's node ringed in lime), then one slide per screenshot, then the closing slide (date, e-mail). The template's instruction slides are removed.
 - A content slide has: process title, `<activity code> <activity title>`, the task line (`6.1 Open the project`, with "(continued)" on the second and later slides of a task), the screenshot, the highlight rectangles, and the numbered step texts (`1. Log into InEight Platform`, numbering restarts on every slide).
-- **The screenshot is placed exactly where the completed decks put it**: scaled to fit a 16:9 frame (7956000 x 4475163 EMU) centred on the slide, top at 2168525 EMU, in the template's picture placeholder. The pictures in the pack carry no marks; the boxes are native rounded rectangles over the picture and every step text is a text box at the position it had in XLCapture's editor. Text that was placed **outside** the screenshot in the editor therefore sits outside the picture on the slide (right-aligned against the picture's left edge when it is on the left).
+- **The screenshot is placed exactly where the completed decks put it**: scaled to fit a 16:9 frame (7956000 x 4475163 EMU) centred on the slide, top at 2168525 EMU, in the template's picture placeholder. The pictures in the pack carry no marks; the boxes are native rounded rectangles over the picture and every step text is a text box at the position it had in XL-Capture's editor. Text that was placed **outside** the screenshot in the editor therefore sits outside the picture on the slide (right-aligned against the picture's left edge when it is on the left).
 
 ## The pack folder
 
@@ -27,7 +27,7 @@ XLCapture records an activity (a task-by-task procedure such as "Setup InEight B
 
 ## Steps
 
-1. **Read** `slides.json`. Check `schemaVersion` is 2 and every `image` exists. If it is missing or older, stop and tell the author to export the pack again from XLCapture.
+1. **Read** `slides.json`. Check `schemaVersion` is 2 and every `image` exists. If it is missing or older, stop and tell the author to export the pack again from XL-Capture.
 2. **Python**: `python -c "import pptx, PIL"`. If it fails, `pip install python-pptx` (Pillow comes with it).
 3. **Diagram highlight** (only when `slides.json` has `diagram`): open `diagram.png` and look at it. Find the node of this activity (the activity number from `activity.code` is the black number badge on the node; its title is written inside). Set `diagram.highlight` in `slides.json` to that node's **centre and size as fractions of the picture** (0,0 is top left, 1,1 bottom right), with a small margin round the node: `{"cx": 0.25, "cy": 0.55, "w": 0.12, "h": 0.55}`. Save `slides.json`. If you cannot tell which node it is, leave `highlight` null and say so in the report.
 4. **Build**: if `slides.json` has `appendTo`, this activity is added to that existing deck (go to "Adding to an existing deck" below). Otherwise run

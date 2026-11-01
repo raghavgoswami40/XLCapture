@@ -15,7 +15,7 @@ foreach ($asm in 'UIAutomationClient','UIAutomationTypes','WindowsBase') {
 $wpf = "$N\WPF"; $refs += @("/r:$wpf\PresentationCore.dll", "/r:$wpf\PresentationFramework.dll", "/r:$wpf\WindowsFormsIntegration.dll", "/r:$N\System.Xaml.dll")
 $refs += (Get-ChildItem $W -Filter "Windows.*.winmd" | Where-Object { $_.Name -match '^Windows\.(Foundation|Globalization|Graphics|Media|Storage|Devices|Data)\.winmd$' } | ForEach-Object { "/r:$($_.FullName)" })
 $src = Get-ChildItem (Join-Path $here "src") -Filter *.cs | ForEach-Object { $_.FullName }
-$out = if ($OutFile) { $OutFile } else { Join-Path $here "XLCapture.exe" }
+$out = if ($OutFile) { $OutFile } else { Join-Path $here "XL-Capture.exe" }
 $assets = Join-Path $here "assets"
 # the logos are built into the program: the short one as the icon, both as pictures
 $res = @("/win32icon:$assets\xlcapture.ico", "/resource:$assets\xlcapture.ico,XLCapture.icon.ico", "/resource:$assets\logo-mark.png,XLCapture.logo-mark.png", "/resource:$assets\logo-full.png,XLCapture.logo-full.png", "/resource:$assets\xlcapture-slides.md,XLCapture.xlcapture-slides.md", "/resource:$assets\xlcapture-build-deck.py,XLCapture.xlcapture-build-deck.py")

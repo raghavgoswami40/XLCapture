@@ -1,4 +1,4 @@
-// Add videos: the videos to join to the one open in the editor (from the XLCapture library or from this computer), shown in the order they will be joined, which
+// Add videos: the videos to join to the one open in the editor (from the XL-Capture library or from this computer), shown in the order they will be joined, which
 // can be changed here (Snagit's Combine Videos dialog, studied with REA).
 using System;
 using System.Collections.Generic;
@@ -82,7 +82,7 @@ namespace SnapLite
         }
     }
 
-    // The videos in the XLCapture library (the recordings folder), newest first, to choose from.
+    // The videos in the XL-Capture library (the recordings folder), newest first, to choose from.
     class LibraryVideoPicker : DpiForm
     {
         public List<string> Chosen = new List<string>();
@@ -90,7 +90,7 @@ namespace SnapLite
         public LibraryVideoPicker(string exclude)
         {
             DesignPixels = true;
-            Text = "Add from the XLCapture library"; Icon = AppIcon.Get(); BackColor = Theme.Sheet; ForeColor = Theme.Ink; Font = Theme.Body(9f); FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
+            Text = "Add from the XL-Capture library"; Icon = AppIcon.Get(); BackColor = Theme.Sheet; ForeColor = Theme.Ink; Font = Theme.Body(9f); FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent; AutoScaleDimensions = new SizeF(96f, 96f); AutoScaleMode = AutoScaleMode.Dpi; ClientSize = new Size(640, 430);
             Controls.Add(new Label { Text = "Choose one or more videos (hold Ctrl or Shift to choose several).", Location = new Point(20, 16), Size = new Size(600, 24), ForeColor = Theme.Slate, Font = Theme.Body(10f) });
             list = new ListView { Location = new Point(20, 48), Size = new Size(600, 280), View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = true, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, ForeColor = Theme.Ink, Font = Theme.Body(10f), AccessibleName = "Videos in the library" };

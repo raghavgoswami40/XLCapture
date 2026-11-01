@@ -1,6 +1,6 @@
-// XLCapture Setup: one file that installs XLCapture for the person running it (no administrator rights needed), and takes it away again.
-//   XLCapture-Setup.exe                 asks, then installs
-//   XLCapture-Setup.exe /S              silent install        (/D=C:\folder  install folder, /NODESKTOP, /NOSTART, /NOLAUNCH)
+// XL-Capture Setup: one file that installs XL-Capture for the person running it (no administrator rights needed), and takes it away again.
+//   XL-Capture-Setup.exe                 asks, then installs
+//   XL-Capture-Setup.exe /S              silent install        (/D=C:\folder  install folder, /NODESKTOP, /NOSTART, /NOLAUNCH)
 //   Uninstall.exe                       in the install folder; also in Windows Settings > Apps
 //   Uninstall.exe /S                    silent uninstall
 using System;
@@ -18,12 +18,14 @@ namespace XLCaptureSetup
 {
     static class Info
     {
-        public const string Name = "XLCapture", Publisher = "XLYOUR";
+        public const string Name = "XL-Capture", Publisher = "XLYOUR";
         public static string Version { get { return ReadText("version.txt").Trim(); } }
         public static string DefaultFolder { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", Name); } }
         public static string StartMenuLink { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), Name + ".lnk"); } }
         public static string DesktopLink { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Name + ".lnk"); } }
-        public const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\XLCapture", RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        public const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\XL-Capture", RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        // the name versions before 1.3 were installed under (program, folder, shortcuts, Windows entries)
+        public const string OldName = "XLCapture", OldUninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\XLCapture";
         public static Stream Resource(string name) { return Assembly.GetExecutingAssembly().GetManifestResourceStream(name); }
         public static string ReadText(string name) { using (var s = Resource(name)) { if (s == null) return ""; using (var r = new StreamReader(s)) return r.ReadToEnd(); } }
     }
@@ -38,11 +40,11 @@ namespace XLCaptureSetup
             try { using (var k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full")) { object v = k == null ? null : k.GetValue("Release"); return v != null && Convert.ToInt32(v) >= 528040; } }
             catch { return false; }
         }
-        // stops copies of XLCapture that run from this folder (never one that runs from somewhere else)
+        // stops copies of XL-Capture that run from this folder (never one that runs from somewhere else)
         public static void StopRunning(string folder)
         {
             string full = Path.GetFullPath(folder).TrimEnd('\\') + "\\";
-            foreach (var p in Process.GetProcessesByName("XLCapture"))
+            foreach (var p in Process.GetProcessesByName("XL-Capture").Concat(Process.GetProcessesByName(Info.OldName)))
             {
                 try
                 {
@@ -51,6 +53,30 @@ namespace XLCaptureSetup
                 }
                 catch { }
             }
+        }
+
+        // takes away what a version installed under the old name left: its program, shortcuts and Windows entries (never the captures or settings)
+        static void RemoveOldName(string folder)
+        {
+            string oldFolder = Path.Combine(Path.GetDirectoryName(Info.DefaultFolder), Info.OldName);
+            try { using (var k = Registry.CurrentUser.OpenSubKey(Info.OldUninstallKey)) { string at = k == null ? null : k.GetValue("InstallLocation") as string; if (!string.IsNullOrEmpty(at)) oldFolder = at; } } catch { }
+            foreach (string f in new[] { folder, oldFolder })
+            {
+                if (!Directory.Exists(f)) continue;
+                StopRunning(f);
+                try { File.Delete(Path.Combine(f, Info.OldName + ".exe")); } catch { }
+                try { File.Delete(Path.Combine(f, Info.OldName + ".exe.old")); } catch { }
+            }
+            if (!string.Equals(Path.GetFullPath(oldFolder).TrimEnd('\\'), Path.GetFullPath(folder).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) && Directory.Exists(oldFolder))
+            {
+                try { File.Delete(Path.Combine(oldFolder, "Uninstall.exe")); } catch { }
+                try { Directory.Delete(oldFolder, false); } catch { }
+            }
+            string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs), desk = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            try { File.Delete(Path.Combine(programs, Info.OldName + ".lnk")); } catch { }
+            try { File.Delete(Path.Combine(desk, Info.OldName + ".lnk")); } catch { }
+            try { using (var k = Registry.CurrentUser.OpenSubKey(Info.RunKey, true)) { if (k != null) k.DeleteValue(Info.OldName, false); } } catch { }
+            try { Registry.CurrentUser.DeleteSubKeyTree(Info.OldUninstallKey, false); } catch { }
         }
 
         static void Link(string lnk, string target, string args, string icon, string where)
@@ -70,21 +96,21 @@ namespace XLCaptureSetup
         {
             try
             {
-                if (!HasDotNet48()) return "XLCapture needs .NET Framework 4.8, which comes with Windows 10 (May 2019 update or later) and Windows 11. Update Windows, then run this setup again.";
-                say("Closing XLCapture if it is open");
-                Directory.CreateDirectory(o.Folder); StopRunning(o.Folder);
-                string exe = Path.Combine(o.Folder, "XLCapture.exe"), uninstaller = Path.Combine(o.Folder, "Uninstall.exe");
+                if (!HasDotNet48()) return "XL-Capture needs .NET Framework 4.8, which comes with Windows 10 (May 2019 update or later) and Windows 11. Update Windows, then run this setup again.";
+                say("Closing XL-Capture if it is open");
+                Directory.CreateDirectory(o.Folder); StopRunning(o.Folder); RemoveOldName(o.Folder);
+                string exe = Path.Combine(o.Folder, "XL-Capture.exe"), uninstaller = Path.Combine(o.Folder, "Uninstall.exe");
 
                 say("Copying the program");
                 if (File.Exists(exe)) { string old = exe + ".old"; try { if (File.Exists(old)) File.Delete(old); File.Move(exe, old); } catch { } }
-                using (var s = Info.Resource("XLCapture.exe")) using (var f = new FileStream(exe, FileMode.Create)) s.CopyTo(f);
+                using (var s = Info.Resource("XL-Capture.exe")) using (var f = new FileStream(exe, FileMode.Create)) s.CopyTo(f);
                 if (!string.Equals(Path.GetFullPath(Application.ExecutablePath), Path.GetFullPath(uninstaller), StringComparison.OrdinalIgnoreCase)) File.Copy(Application.ExecutablePath, uninstaller, true);
                 try { File.Delete(exe + ".old"); } catch { }
 
                 say("Adding shortcuts");
                 Link(Info.StartMenuLink, exe, "", exe + ",0", o.Folder);
                 if (o.Desktop) Link(Info.DesktopLink, exe, "", exe + ",0", o.Folder); else { try { File.Delete(Info.DesktopLink); } catch { } }
-                using (var k = Registry.CurrentUser.CreateSubKey(Info.RunKey)) { if (o.Startup) k.SetValue("XLCapture", "\"" + exe + "\" --tray"); else k.DeleteValue("XLCapture", false); }
+                using (var k = Registry.CurrentUser.CreateSubKey(Info.RunKey)) { if (o.Startup) k.SetValue("XL-Capture", "\"" + exe + "\" --tray"); else k.DeleteValue("XL-Capture", false); }
 
                 say("Registering with Windows");
                 using (var k = Registry.CurrentUser.CreateSubKey(Info.UninstallKey))
@@ -106,9 +132,9 @@ namespace XLCaptureSetup
         {
             try
             {
-                StopRunning(folder);
+                StopRunning(folder); RemoveOldName(folder);
                 say("Removing shortcuts"); try { File.Delete(Info.StartMenuLink); } catch { } try { File.Delete(Info.DesktopLink); } catch { }
-                using (var k = Registry.CurrentUser.OpenSubKey(Info.RunKey, true)) { if (k != null) k.DeleteValue("XLCapture", false); }
+                using (var k = Registry.CurrentUser.OpenSubKey(Info.RunKey, true)) { if (k != null) k.DeleteValue("XL-Capture", false); }
                 Registry.CurrentUser.DeleteSubKeyTree(Info.UninstallKey, false);
                 say("Removing the program");
                 string self = Path.GetFullPath(Application.ExecutablePath);
@@ -117,7 +143,7 @@ namespace XLCaptureSetup
                 bool runningHere = self.StartsWith(Path.GetFullPath(folder).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
                 if (runningHere) Process.Start(new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 3 > nul & del /f /q \"" + self + "\" & rmdir \"" + folder + "\"") { CreateNoWindow = true, UseShellExecute = false });
                 else { try { Directory.Delete(folder, false); } catch { } }
-                // the Claude skill XLCapture put in the person's Claude folder
+                // the Claude skill XL-Capture put in the person's Claude folder
                 foreach (string name in new[] { "xlcapture-slides", "snaplite-teach" })      // snaplite-teach: put there by earlier versions
                     try
                     {
@@ -150,15 +176,15 @@ namespace XLCaptureSetup
             if (isUninstaller || uninstall)
             {
                 string folder = isUninstaller ? Path.GetDirectoryName(Application.ExecutablePath) : o.Folder;
-                if (!silent && MessageBox.Show("Remove XLCapture from this PC?\r\n\r\nYour captures, recordings and sessions are kept.", "XLCapture Setup", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return 0;
+                if (!silent && MessageBox.Show("Remove XL-Capture from this PC?\r\n\r\nYour captures, recordings and sessions are kept.", "XL-Capture Setup", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return 0;
                 string err = Installer.Uninstall(folder, delegate { });
-                if (!silent) MessageBox.Show(err == null ? "XLCapture was removed. Your captures and sessions were kept." : "Not everything could be removed: " + err, "XLCapture Setup");
+                if (!silent) MessageBox.Show(err == null ? "XL-Capture was removed. Your captures and sessions were kept." : "Not everything could be removed: " + err, "XL-Capture Setup");
                 return err == null ? 0 : 1;
             }
             if (silent) { string err = Installer.Install(o, delegate { }); if (err == null && o.Launch) Launch(o); return err == null ? 0 : 1; }
             Application.Run(new SetupForm(o)); return 0;
         }
-        public static void Launch(Options o) { try { Process.Start(new ProcessStartInfo(Path.Combine(o.Folder, "XLCapture.exe")) { WorkingDirectory = o.Folder }); } catch { } }
+        public static void Launch(Options o) { try { Process.Start(new ProcessStartInfo(Path.Combine(o.Folder, "XL-Capture.exe")) { WorkingDirectory = o.Folder }); } catch { } }
     }
 
     // the window: a dark band with the logo, what will happen, two ticks, Install
@@ -169,7 +195,7 @@ namespace XLCaptureSetup
 
         public SetupForm(Options o)
         {
-            this.o = o; Text = "XLCapture Setup"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = true; StartPosition = FormStartPosition.CenterScreen;
+            this.o = o; Text = "XL-Capture Setup"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = true; StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(560, 440); BackColor = Color.White; Font = new Font("Segoe UI", 10f);
             try { using (var s = Info.Resource("setup.ico")) if (s != null) Icon = new Icon(s); } catch { }
             try { using (var s = Info.Resource("logo-full.png")) if (s != null) logo = Image.FromStream(s); } catch { }
@@ -177,15 +203,15 @@ namespace XLCaptureSetup
             {
                 if (logo == null) return; e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic; int h = 70, w = (int)(h * (float)logo.Width / logo.Height); e.Graphics.DrawImage(logo, 36, (band.Height - h) / 2, w, h);
             };
-            title = new Label { Text = "Install XLCapture " + Info.Version, Font = new Font("Segoe UI Semibold", 15f), ForeColor = Ink, Location = new Point(36, 140), Size = new Size(490, 34) };
-            body = new Label { Text = "Capture the screen, record video, record clicks as a step-by-step session, and mark up screenshots. XLCapture is installed for you only; no administrator rights are needed.", ForeColor = Slate, Location = new Point(36, 178), Size = new Size(490, 60) };
+            title = new Label { Text = "Install XL-Capture " + Info.Version, Font = new Font("Segoe UI Semibold", 15f), ForeColor = Ink, Location = new Point(36, 140), Size = new Size(490, 34) };
+            body = new Label { Text = "Capture the screen, record video, record clicks as a step-by-step session, and mark up screenshots. XL-Capture is installed for you only; no administrator rights are needed.", ForeColor = Slate, Location = new Point(36, 178), Size = new Size(490, 60) };
             var fl = new Label { Text = "Install to", ForeColor = Slate, Location = new Point(36, 248), AutoSize = true };
             folder = new TextBox { Text = o.Folder, Location = new Point(36, 270), Width = 380, BorderStyle = BorderStyle.FixedSingle };
             var browse = new Button { Text = "Browse...", Location = new Point(426, 268), Size = new Size(100, 28), FlatStyle = FlatStyle.Flat };
-            browse.Click += delegate { using (var d = new FolderBrowserDialog { SelectedPath = folder.Text, Description = "Choose the folder to install XLCapture in" }) if (d.ShowDialog(this) == DialogResult.OK) folder.Text = Path.Combine(d.SelectedPath, d.SelectedPath.EndsWith("XLCapture", StringComparison.OrdinalIgnoreCase) ? "" : "XLCapture").TrimEnd('\\'); };
+            browse.Click += delegate { using (var d = new FolderBrowserDialog { SelectedPath = folder.Text, Description = "Choose the folder to install XL-Capture in" }) if (d.ShowDialog(this) == DialogResult.OK) folder.Text = Path.Combine(d.SelectedPath, d.SelectedPath.EndsWith("XL-Capture", StringComparison.OrdinalIgnoreCase) ? "" : "XL-Capture").TrimEnd('\\'); };
             desktop = new CheckBox { Text = "Put a shortcut on the desktop", Checked = true, Location = new Point(36, 314), AutoSize = true };
-            startup = new CheckBox { Text = "Start XLCapture when I sign in to Windows", Checked = false, Location = new Point(36, 342), AutoSize = true };
-            launch = new CheckBox { Text = "Open XLCapture when setup finishes", Checked = true, Location = new Point(36, 370), AutoSize = true };
+            startup = new CheckBox { Text = "Start XL-Capture when I sign in to Windows", Checked = false, Location = new Point(36, 342), AutoSize = true };
+            launch = new CheckBox { Text = "Open XL-Capture when setup finishes", Checked = true, Location = new Point(36, 370), AutoSize = true };
             status = new Label { ForeColor = Slate, Location = new Point(36, 404), Size = new Size(250, 24) };
             go = new PillButton { Text = "Install", Primary = true, Location = new Point(300, 392), Size = new Size(110, 38) }; close = new PillButton { Text = "Cancel", Primary = false, Location = new Point(418, 392), Size = new Size(108, 38) };
             go.Click += delegate { if (finished) { if (launch.Checked) Program.Launch(o); Close(); } else Run(); }; close.Click += delegate { Close(); };
@@ -211,7 +237,7 @@ namespace XLCaptureSetup
         {
             busy = false; close.Enabled = true;
             if (err != null) { title.Text = "Setup could not finish"; body.Text = err; status.Text = ""; go.Text = "Try again"; go.Enabled = true; foreach (Control c in new Control[] { folder, desktop, startup, launch }) c.Enabled = true; return; }
-            title.Text = "XLCapture is installed"; body.Text = "Find it in the Start menu" + (o.Desktop ? " and on the desktop" : "") + ". To remove it later, use Windows Settings > Apps, or Uninstall in " + o.Folder + ".\r\n\r\nThe slide pack export also needs Claude Code on this PC, signed in.";
+            title.Text = "XL-Capture is installed"; body.Text = "Find it in the Start menu" + (o.Desktop ? " and on the desktop" : "") + ". To remove it later, use Windows Settings > Apps, or Uninstall in " + o.Folder + ".\r\n\r\nThe slide pack export also needs Claude Code on this PC, signed in.";
             status.Text = ""; go.Text = "Finish"; go.Enabled = true; close.Visible = false; launch.Enabled = true; folder.Visible = false; desktop.Visible = false; startup.Visible = false;
             foreach (Control c in Controls) if (c is Label && c != title && c != body && c != status) c.Visible = false;
             foreach (Control c in Controls) if (c is Button && c.Text == "Browse...") c.Visible = false;

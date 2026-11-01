@@ -139,7 +139,7 @@ namespace SnapLite
         }
 
         public const string Ext = ".clicktrail";
-        public const string ShareExt = ".xlsession";         // a shared copy: encrypted, only XLCapture can open it
+        public const string ShareExt = ".xlsession";         // a shared copy: encrypted, only XL-Capture can open it
         public static bool IsSessionExt(string ext) { return string.Equals(ext, Ext, StringComparison.OrdinalIgnoreCase) || string.Equals(ext, ShareExt, StringComparison.OrdinalIgnoreCase); }
         public static bool IsSessionFile(string path) { return path != null && IsSessionExt(System.IO.Path.GetExtension(path)); }
         static Stream OpenForRead(string path)
@@ -655,7 +655,7 @@ namespace SnapLite
 
 namespace SnapLite
 {
-    // A shared session is the session file, encrypted and signed with a key built into XLCapture, so it opens only in XLCapture
+    // A shared session is the session file, encrypted and signed with a key built into XL-Capture, so it opens only in XL-Capture
     // (ClickTrail and other tools see unreadable data). It is a lock against casual use, not a defence against someone with the program's code.
     static class SharedFile
     {
@@ -681,15 +681,15 @@ namespace SnapLite
                 using (var fs = new FileStream(path, FileMode.Create)) { fs.Write(Magic, 0, Magic.Length); fs.Write(body, 0, body.Length); fs.Write(mac, 0, mac.Length); }
             }
         }
-        // the session file inside a shared one; throws if it was changed or did not come from XLCapture
+        // the session file inside a shared one; throws if it was changed or did not come from XL-Capture
         public static byte[] Unprotect(string path)
         {
             Keys(); var all = File.ReadAllBytes(path);
             if (all.Length < Magic.Length + 16 + 16 + 32) throw new InvalidDataException("This shared session is incomplete or damaged.");
-            for (int i = 0; i < Magic.Length; i++) if (all[i] != Magic[i]) throw new InvalidDataException("This is not a session shared from XLCapture.");
+            for (int i = 0; i < Magic.Length; i++) if (all[i] != Magic[i]) throw new InvalidDataException("This is not a session shared from XL-Capture.");
             int bodyLen = all.Length - Magic.Length - 32; var body = new byte[bodyLen]; Buffer.BlockCopy(all, Magic.Length, body, 0, bodyLen);
             var mac = new byte[32]; Buffer.BlockCopy(all, all.Length - 32, mac, 0, 32); var want = Mac(body); int diff = 0; for (int i = 0; i < 32; i++) diff |= mac[i] ^ want[i];
-            if (diff != 0) throw new InvalidDataException("This shared session was changed or is damaged, so XLCapture will not open it.");
+            if (diff != 0) throw new InvalidDataException("This shared session was changed or is damaged, so XL-Capture will not open it.");
             using (var aes = System.Security.Cryptography.Aes.Create())
             {
                 aes.KeySize = 256; aes.Key = encKey; var iv = new byte[16]; Buffer.BlockCopy(body, 0, iv, 0, 16); aes.IV = iv;

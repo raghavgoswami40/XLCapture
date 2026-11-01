@@ -1,4 +1,4 @@
-﻿// The skill that tells Claude Code how to work with XLCapture travels inside the program: xlcapture-slides (build the slide pack PowerPoint
+﻿// The skill that tells Claude Code how to work with XL-Capture travels inside the program: xlcapture-slides (build the slide pack PowerPoint
 // from an exported folder). It is put in the user's own Claude folder the first time it is needed, and again when this program carries a newer version of it.
 using System;
 using System.IO;
@@ -47,12 +47,12 @@ namespace SnapLite
             }
             catch { return false; }
         }
-        // the skill earlier versions put there to drive XLCapture through a procedure: this version cannot be driven that way, so take it out again (only if XLCapture put it there)
+        // the skill earlier versions put there to drive XL-Capture through a procedure: this version cannot be driven that way, so take it out again (only if XL-Capture put it there)
         static void RemoveLegacy()
         {
             try { string t = Target("snaplite-teach"); if (File.Exists(t) && VersionOf(File.ReadAllText(t)) > 0) Directory.Delete(Path.GetDirectoryName(t), true); } catch { }
         }
-        // for the uninstaller: take the skills out again if XLCapture put them there
+        // for the uninstaller: take the skills out again if XL-Capture put them there
         public static void Remove()
         {
             foreach (var n in new[] { Names[0], "snaplite-teach" })

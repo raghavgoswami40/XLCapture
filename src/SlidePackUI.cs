@@ -18,7 +18,7 @@ namespace SnapLite
             StartPosition = FormStartPosition.CenterParent; BackColor = Color.White; Font = Theme.Body(9.5f); ClientSize = Dpi.S(640, 388);
             Template = template ?? ""; Existing = existing ?? "";
             var head = new Label { AutoSize = false, Location = new Point(Dpi.S(24), Dpi.S(20)), Size = Dpi.S(592, 30), Font = Theme.Semi(15f), ForeColor = Theme.Ink, Text = "Build the slide pack" };
-            var sub = new Label { AutoSize = false, Location = new Point(Dpi.S(24), Dpi.S(54)), Size = Dpi.S(592, 40), ForeColor = Theme.Slate, Text = "XLCapture saves a folder with one picture per screen and the step texts. Claude then builds the PowerPoint from it." };
+            var sub = new Label { AutoSize = false, Location = new Point(Dpi.S(24), Dpi.S(54)), Size = Dpi.S(592, 40), ForeColor = Theme.Slate, Text = "XL-Capture saves a folder with one picture per screen and the step texts. Claude then builds the PowerPoint from it." };
             rNew = new RadioButton { Text = "Make a new deck from the slide template", Location = new Point(Dpi.S(24), Dpi.S(108)), Size = Dpi.S(592, 26), Checked = true, AccessibleName = "New deck" };
             tplBtn = new FlatButton("Choose the template...", false) { Location = new Point(Dpi.S(48), Dpi.S(142)), Size = Dpi.S(210, 36), Icon = Ic.Open };
             tplLabel = new Label { AutoSize = false, Location = new Point(Dpi.S(270), Dpi.S(149)), Size = Dpi.S(346, 24), AutoEllipsis = true };

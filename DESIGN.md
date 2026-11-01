@@ -1,4 +1,4 @@
-# XLCapture - design
+# XL-Capture - design
 
 ## Subject
 Capture-and-annotate tool for people who document software: how-to guides, procedures, bug reports,

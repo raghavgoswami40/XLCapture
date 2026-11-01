@@ -3,7 +3,7 @@
 //  - each click's screenshot is taken inside the hook, before the click reaches the app, so it shows the screen as it was;
 //  - Windows UI Automation names and outlines the control that was clicked (on a background thread);
 //  - steps on the same unchanged screen share one screenshot ("screens"); typing earns an "after" screenshot;
-//  - scrolls become their own steps, and XLCapture's own windows are never recorded.
+//  - scrolls become their own steps, and XL-Capture's own windows are never recorded.
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -264,7 +264,7 @@ namespace SnapLite
                 else EditorForm.ShowSession(path);
                 Hub.Toast("Session saved", finished.Steps.Count + " steps on " + finished.Groups().Count + " screens");
             }
-            catch (Exception ex) { MessageBox.Show("The session could not be saved: " + ex.Message, "XLCapture"); }
+            catch (Exception ex) { MessageBox.Show("The session could not be saved: " + ex.Message, "XL-Capture"); }
         }
         static void Unhook()
         {

@@ -157,7 +157,7 @@ namespace SnapLite
                 using (var resp = (FtpWebResponse)req.GetResponse()) Hub.Toast("Uploaded", resp.StatusDescription.Trim());
                 Clipboard.SetText(url);
             }
-            catch (Exception ex) { MessageBox.Show(owner, "Upload failed: " + ex.Message + "\r\n\r\nXLCapture only uploads over a secure FTPS connection. If the server offers only plain FTP, ask for FTPS or SFTP.", "FTP"); }
+            catch (Exception ex) { MessageBox.Show(owner, "Upload failed: " + ex.Message + "\r\n\r\nXL-Capture only uploads over a secure FTPS connection. If the server offers only plain FTP, ask for FTPS or SFTP.", "FTP"); }
         }
     }
 
@@ -197,7 +197,7 @@ namespace SnapLite
         }
         string TempExport(string ext)
         {
-            string p = Path.Combine(Path.GetTempPath(), (Doc.Name ?? "XLCapture") + "-" + Guid.NewGuid().ToString("N").Substring(0, 6) + ext);
+            string p = Path.Combine(Path.GetTempPath(), (Doc.Name ?? "XL-Capture") + "-" + Guid.NewGuid().ToString("N").Substring(0, 6) + ext);
             using (var f = Doc.Render()) Exporter.Save(f, p, 92);
             return p;
         }

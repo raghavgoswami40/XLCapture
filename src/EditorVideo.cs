@@ -87,7 +87,7 @@ namespace SnapLite
         bool LeaveVideo()
         {
             if (!videoMode || videoView == null || !videoView.HasMarks) return true;
-            var r = MessageBox.Show(this, "Put the shapes and blurs on the video before leaving it?\n\nYes puts them on the video (it takes about as long as the video is long). No leaves them off.", "XLCapture Editor", MessageBoxButtons.YesNoCancel);
+            var r = MessageBox.Show(this, "Put the shapes and blurs on the video before leaving it?\n\nYes puts them on the video (it takes about as long as the video is long). No leaves them off.", "XL-Capture Editor", MessageBoxButtons.YesNoCancel);
             if (r == DialogResult.Cancel) return false;
             if (r == DialogResult.No) { videoView.DiscardMarks(); return true; }
             return BakeAndWait();
@@ -116,7 +116,7 @@ namespace SnapLite
             SwapShare(on ? "video" : "image");
             if (on) SyncHistoryButtons();
             ApplyRight(); ApplyTray();
-            Text = on ? (videoView.Path == null ? "Saving your recording" : Path.GetFileNameWithoutExtension(videoView.Path)) + " - XLCapture Editor" : TitleText();
+            Text = on ? (videoView.Path == null ? "Saving your recording" : Path.GetFileNameWithoutExtension(videoView.Path)) + " - XL-Capture Editor" : TitleText();
             UpdateSessionLabel();
             if (!on) { tray.CurrentDoc = Doc; tray.CurrentPath = Doc == null ? null : (Doc.ProjectPath ?? Doc.Path); tray.Invalidate(); RebuildRight(); UpdateStatus(); }
         }
@@ -130,7 +130,7 @@ namespace SnapLite
         public BusyForm(string title, Func<bool> done, Func<string> text)
         {
             DesignPixels = true; this.done = done; this.text = text;
-            Text = "XLCapture Editor"; Icon = AppIcon.Get(); BackColor = Theme.Sheet; ForeColor = Theme.Ink; Font = Theme.Body(9f); FormBorderStyle = FormBorderStyle.FixedDialog; ControlBox = false; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
+            Text = "XL-Capture Editor"; Icon = AppIcon.Get(); BackColor = Theme.Sheet; ForeColor = Theme.Ink; Font = Theme.Body(9f); FormBorderStyle = FormBorderStyle.FixedDialog; ControlBox = false; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent; AutoScaleDimensions = new System.Drawing.SizeF(96f, 96f); AutoScaleMode = AutoScaleMode.Dpi; ClientSize = new System.Drawing.Size(520, 130);
             Controls.Add(new Label { Text = title, Location = new System.Drawing.Point(20, 18), Size = new System.Drawing.Size(480, 26), Font = Theme.Semi(11f) });
             label = new Label { Text = "One moment...", Location = new System.Drawing.Point(20, 52), Size = new System.Drawing.Size(480, 22), ForeColor = Theme.Slate, Font = Theme.Body(10f), AccessibleRole = AccessibleRole.StatusBar }; Controls.Add(label);

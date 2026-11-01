@@ -1,4 +1,4 @@
-﻿// XLCapture Editor (Snagit-style): menu bar, ribbon of modes and tools, Quick Styles + Tool Properties panel,
+﻿// XL-Capture Editor (Snagit-style): menu bar, ribbon of modes and tools, Quick Styles + Tool Properties panel,
 // bottom bar and recent-captures tray. One window; captures switch inside it.
 using System;
 using System.Collections.Generic;
@@ -90,7 +90,7 @@ namespace SnapLite
 
         public EditorForm()
         {
-            Text = "XLCapture Editor"; Icon = AppIcon.Get(); KeyPreview = true; Font = Theme.Body(9f); BackColor = Theme.Paper; ForeColor = Theme.Ink;
+            Text = "XL-Capture Editor"; Icon = AppIcon.Get(); KeyPreview = true; Font = Theme.Body(9f); BackColor = Theme.Paper; ForeColor = Theme.Ink;
             var wa = Screen.PrimaryScreen.WorkingArea;
             Size = new Size(Math.Min(wa.Width - Dpi.S(40), Dpi.S(1500)), Math.Min(wa.Height - Dpi.S(40), Dpi.S(940)));
             StartPosition = FormStartPosition.CenterScreen; MinimumSize = Dpi.S(1000, 640);
@@ -371,7 +371,7 @@ namespace SnapLite
             scroller.Visible = !lib && cur != null; empty.Visible = !lib && cur == null;
             foreach (ToolStripItem it in ribbon.Items) if (it != modeEditor && it != modeLibrary && !(it.Text == "Capture") && !(it.Text == "Create") && !(it is ToolStripSeparator) && it != spacer) it.Enabled = !lib;
             ApplyRight(); ApplyTray();
-            Text = lib ? "XLCapture Editor - Library" : TitleText();
+            Text = lib ? "XL-Capture Editor - Library" : TitleText();
         }
         void ApplyRight() { right.Visible = rightOn && !libraryMode && !sessionMode && (!videoMode || annotating); }
         void StyleChips()
@@ -407,7 +407,7 @@ namespace SnapLite
                 sessionView.Message += Info;
                 sessionView.HistoryChanged += delegate { SyncHistoryButtons(); };
                 sessionView.OpenInEditor += delegate(Doc doc) { SetSessionMode(false); OpenDoc(doc); };
-                sessionView.Saved += delegate { RefreshTray(); Text = sessionView.Doc.Name + " - XLCapture Editor"; UpdateSessionLabel(); };
+                sessionView.Saved += delegate { RefreshTray(); Text = sessionView.Doc.Name + " - XL-Capture Editor"; UpdateSessionLabel(); };
                 sessionView.NameEdited += delegate { UpdateSessionLabel(); };
                 sessionView.ContinueRequested += delegate { var p = sessionView.Doc.Path; if (p != null && Hub.Instance != null) Hub.Instance.ContinueSession(p); };
                 center.Controls.Add(sessionView);
@@ -445,7 +445,7 @@ namespace SnapLite
             shareBtn.Enabled = copyAllBtn.Enabled = !libraryMode;       // a session is shared and copied from the same two buttons as a picture
             SwapShareItems(on);
             ApplyRight(); ApplyTray();
-            Text = on ? sessionView.Doc.Name + " - XLCapture Editor" : TitleText();
+            Text = on ? sessionView.Doc.Name + " - XL-Capture Editor" : TitleText();
             UpdateSessionLabel();
             if (!on) { tray.CurrentDoc = Doc; tray.CurrentPath = Doc == null ? null : (Doc.ProjectPath ?? Doc.Path); tray.Invalidate(); }
         }
@@ -453,7 +453,7 @@ namespace SnapLite
         bool LeaveSession()
         {
             if (sessionView == null || sessionView.Doc == null || !sessionView.Doc.Dirty) return true;
-            var r = MessageBox.Show(this, "Save your changes to the session " + sessionView.Doc.Name + "?", "XLCapture Editor", MessageBoxButtons.YesNoCancel);
+            var r = MessageBox.Show(this, "Save your changes to the session " + sessionView.Doc.Name + "?", "XL-Capture Editor", MessageBoxButtons.YesNoCancel);
             if (r == DialogResult.Cancel) return false;
             if (r == DialogResult.Yes) return sessionView.Save();
             sessionView.Doc.Dirty = false; return true;
@@ -628,7 +628,7 @@ namespace SnapLite
             if (!LeaveSession()) return false;
             var dirty = sessions.Where(s => s.Doc.Dirty).ToList();
             if (dirty.Count == 0) return true;
-            var r = MessageBox.Show(this, "Save your changes to " + (dirty.Count == 1 ? dirty[0].Doc.Name : dirty.Count + " pictures") + " as editable projects?", "XLCapture Editor", MessageBoxButtons.YesNoCancel);
+            var r = MessageBox.Show(this, "Save your changes to " + (dirty.Count == 1 ? dirty[0].Doc.Name : dirty.Count + " pictures") + " as editable projects?", "XL-Capture Editor", MessageBoxButtons.YesNoCancel);
             if (r == DialogResult.Cancel) return false;
             if (r == DialogResult.Yes) foreach (var s in dirty) SaveSession(s);
             foreach (var s in dirty) s.Doc.Dirty = false;
@@ -1046,7 +1046,7 @@ namespace SnapLite
             canvas.Focus();
         }
         void Info(string s) { if (status != null) status.Text = s; }
-        string TitleText() { return Doc == null ? "XLCapture Editor" : Doc.Name + (Doc.Dirty ? " *" : "") + " - XLCapture Editor"; }
+        string TitleText() { return Doc == null ? "XL-Capture Editor" : Doc.Name + (Doc.Dirty ? " *" : "") + " - XL-Capture Editor"; }
         public void Fit()
         {
             if (canvas == null) return;

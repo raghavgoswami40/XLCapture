@@ -1,6 +1,6 @@
 ---
 name: release
-description: Make an XLCapture release - run the checks, set the version, build the installer (XLCapture-Setup-<version>.exe), and write release notes and a checksum into dist\. Use only when the user asks to release, ship or publish a new version of XLCapture.
+description: Make an XL-Capture release - run the checks, set the version, build the installer (XL-Capture-Setup-<version>.exe), and write release notes and a checksum into dist\. Use only when the user asks to release, ship or publish a new version of XL-Capture.
 disable-model-invocation: true
 ---
 
@@ -18,7 +18,7 @@ Builds the installer people will download. Nothing is published: the files are l
 powershell -NoProfile -ExecutionPolicy Bypass -File "tools\release.ps1" -Version 1.1.0 -Notes "- Faster ...`n- Fixed ..."
 ```
 
-   It runs `tools\verify.ps1` first (see the `verify` skill) and stops if anything fails. Then it sets `Brand.Version`, runs `build-setup.ps1`, and writes `dist\XLCapture-Setup-<version>.exe`, `.sha256.txt` and `release-notes-<version>.md`. If the build fails it puts the old version back.
+   It runs `tools\verify.ps1` first (see the `verify` skill) and stops if anything fails. Then it sets `Brand.Version`, runs `build-setup.ps1`, and writes `dist\XL-Capture-Setup-<version>.exe`, `.sha256.txt` and `release-notes-<version>.md`. If the build fails it puts the old version back.
 4. **Look at the pictures** the checks left (see `verify`) before saying it is ready.
 5. **Report**: the version, the files in `dist\`, the SHA-256, and anything that did not pass.
 

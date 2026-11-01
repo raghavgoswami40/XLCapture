@@ -113,21 +113,21 @@ namespace SnapLite
         public Hub()
         {
             Instance = this;
-            Text = "XLCapture"; Icon = AppIcon.Get(); BackColor = Theme.Paper; ForeColor = Theme.Ink; Font = Theme.Body(9.5f);
+            Text = "XL-Capture"; Icon = AppIcon.Get(); BackColor = Theme.Paper; ForeColor = Theme.Ink; Font = Theme.Body(9.5f);
             FormBorderStyle = FormBorderStyle.Sizable; MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen;
             ClientSize = Dpi.S(890, BaseH); KeyPreview = true;
             minW = Width; LockHeight();
 
             var menu = new MenuStrip { BackColor = Theme.Paper, Font = Theme.Body(10f), Renderer = new ThemeRenderer(), Padding = Dpi.P(8, 4, 0, 2), ImageScalingSize = Dpi.S(22, 22) };
-            var logo = new ToolStripLabel(Brand.MarkTile(Dpi.S(26))) { Margin = Dpi.P(0, 0, 10, 0), AutoSize = false, Size = Dpi.S(26, 26), ImageScaling = ToolStripItemImageScaling.None, AccessibleName = "XLCapture" };
+            var logo = new ToolStripLabel(Brand.MarkTile(Dpi.S(26))) { Margin = Dpi.P(0, 0, 10, 0), AutoSize = false, Size = Dpi.S(26, 26), ImageScaling = ToolStripItemImageScaling.None, AccessibleName = "XL-Capture" };
             menu.Items.Add(logo);
-            menu.Items.Add(Menu("&File", MI("New capture", "Ctrl+N", delegate { CaptureCurrent(); }), MI("Open XLCapture Editor", "Ctrl+E", delegate { OpenEditor(); }),
+            menu.Items.Add(Menu("&File", MI("New capture", "Ctrl+N", delegate { CaptureCurrent(); }), MI("Open XL-Capture Editor", "Ctrl+E", delegate { OpenEditor(); }),
                 MI("Open picture...", "Ctrl+O", delegate { OpenPicture(); }), MI("Library", null, delegate { EditorForm.ShowLibrary(); }), new ToolStripSeparator(),
-                MI("Hide to tray", null, delegate { Hide(); }), MI("Exit XLCapture", null, delegate { Quit(); })));
+                MI("Hide to tray", null, delegate { Hide(); }), MI("Exit XL-Capture", null, delegate { Quit(); })));
             menu.Items.Add(Menu("&Edit", MI("Reset this tab", null, delegate { ResetTab(); }), MI("Preferences and hotkeys...", null, delegate { OpenSettings(); })));
             var top = new ToolStripMenuItem("Keep on top") { CheckOnClick = true }; top.CheckedChanged += delegate { TopMost = top.Checked; };
             menu.Items.Add(Menu("&View", top, MI("Presets", null, delegate { TogglePresets(); }), MI("Library", null, delegate { EditorForm.ShowLibrary(); })));
-            menu.Items.Add(Menu("&Help", MI("Keyboard shortcuts", null, delegate { ShowShortcuts(); }), MI("About XLCapture", null, delegate { using (var a = new AboutForm()) a.ShowDialog(this); })));
+            menu.Items.Add(Menu("&Help", MI("Keyboard shortcuts", null, delegate { ShowShortcuts(); }), MI("About XL-Capture", null, delegate { using (var a = new AboutForm()) a.ShowDialog(this); })));
             MainMenuStrip = menu;
 
             tabAio = new TabButton(Ic.AllInOne, "All-in-One") { Location = new Point(Dpi.S(6), Dpi.S(40)), Size = Dpi.S(104, 64) };
@@ -151,7 +151,7 @@ namespace SnapLite
             var add = new FlatButton("Save preset", false) { Location = new Point(Dpi.S(126), Dpi.S(396)), Size = Dpi.S(124, 34), Icon = Ic.Plus, Quiet = true, AccessibleName = "New preset" };
             tips.SetToolTip(add, "Save the current settings as a preset");
             add.Click += delegate { SavePreset(); };
-            var openEd = new FlatButton("Open XLCapture Editor", false) { Location = new Point(Dpi.S(668), Dpi.S(396)), Size = Dpi.S(208, 34), Icon = Ic.EditBox };
+            var openEd = new FlatButton("Open XL-Capture Editor", false) { Location = new Point(Dpi.S(668), Dpi.S(396)), Size = Dpi.S(208, 34), Icon = Ic.EditBox };
             openEd.Click += delegate { OpenEditor(); };
 
             presetsPanel = new Panel { Location = new Point(Dpi.S(14), Dpi.S(BaseH)), Size = Dpi.S(862, PresetH - 14), BackColor = Color.White, Visible = false };
@@ -173,9 +173,9 @@ namespace SnapLite
             foreach (var m in Modes.All.Skip(1)) { var md = m; trayMenu.Items.Add(md.Name, null, delegate { Begin(md); }); }
             trayMenu.Items.Add(new ToolStripSeparator());
             trayMenu.Items.Add("Show capture window", null, delegate { ShowHub(); });
-            trayMenu.Items.Add("Open XLCapture Editor", null, delegate { OpenEditor(); });
+            trayMenu.Items.Add("Open XL-Capture Editor", null, delegate { OpenEditor(); });
             trayMenu.Items.Add("Exit", null, delegate { Quit(); });
-            tray = new NotifyIcon { Icon = AppIcon.Get(), Text = "XLCapture", Visible = true, ContextMenuStrip = trayMenu };
+            tray = new NotifyIcon { Icon = AppIcon.Get(), Text = "XL-Capture", Visible = true, ContextMenuStrip = trayMenu };
             tray.DoubleClick += delegate { ShowHub(); };
             tray.BalloonTipClicked += delegate { if (toastClick != null) { var a = toastClick; toastClick = null; a(); } };
             hk.Pressed += delegate(int id) { string k; if (hotIds.TryGetValue(id, out k)) BeginInvoke((Action)delegate { RunKey(k); }); };
@@ -183,7 +183,7 @@ namespace SnapLite
             var forceHandle = Handle;   // tray mode never shows the window, but hotkeys and recorder callbacks need a handle to marshal onto
             RefreshPresets(); SetTab(Settings.CapTab); RegisterHotkeys();
             Shown += delegate { ActiveControl = capture; };   // Enter captures straight away
-            FormClosing += delegate(object s, FormClosingEventArgs e) { if (!quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); Toast("XLCapture is still running", "Your hotkeys keep working. Double-click the tray icon to come back."); } };
+            FormClosing += delegate(object s, FormClosingEventArgs e) { if (!quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); Toast("XL-Capture is still running", "Your hotkeys keep working. Double-click the tray icon to come back."); } };
             FormClosed += delegate { UnregisterAll(); tray.Visible = false; tray.Dispose(); Application.ExitThread(); };
         }
 
@@ -282,7 +282,7 @@ namespace SnapLite
                 RowLabel("Record", Dpi.S(20), 0, 92);
                 RowCombo(0, new[] { "Pick on screen", "Every screen" }, Settings.SesTarget == "all" ? 1 : 0, delegate(int i) { Settings.SesTarget = tk[i]; });
                 string[] ok = { "editor", "folder" };
-                RowLabel("Open in", Dpi.S(20), 1, 92); RowCombo(1, new[] { "XLCapture Editor", "Folder only" }, Settings.SesOpenIn == "folder" ? 1 : 0, delegate(int i) { Settings.SesOpenIn = ok[i]; });
+                RowLabel("Open in", Dpi.S(20), 1, 92); RowCombo(1, new[] { "XL-Capture Editor", "Folder only" }, Settings.SesOpenIn == "folder" ? 1 : 0, delegate(int i) { Settings.SesOpenIn = ok[i]; });
                 var hint = new Label { Text = "Press Record, then click a window (a browser: just its page) or drag an area. Clicks outside it are not recorded.", Location = new Point(Dpi.S(20), RowY(2) - Dpi.S(6)), Size = Dpi.S(300, 66), ForeColor = Theme.Slate, Font = Theme.Body(9.5f) };
                 card.Controls.Add(hint);
                 var procBtn = new FlatButton(Settings.SesProcFile.Length > 0 ? "Following: " + Settings.SesProcTitle : "Follow a procedure (optional)...", false) { Location = new Point(Dpi.S(20), RowY(2) + Dpi.S(64)), Size = Dpi.S(282, 34), Icon = Ic.Open, Font = Theme.Body(9.5f), Badge = "Beta", AccessibleName = "Follow a procedure (beta)" };
@@ -303,7 +303,7 @@ namespace SnapLite
                 RowLabel("Selection", Dpi.S(20), 0, 92); RowCombo(0, new[] { "Region", "Window", "Full screen" }, Math.Max(0, Array.IndexOf(selKeys, Settings.VidSel)), delegate(int i) { Settings.VidSel = selKeys[i]; });
                 RowLabel("Format", Dpi.S(20), 1, 92); RowCombo(1, new[] { "MP4 video", "Animated GIF" }, Settings.VidFormat == "gif" ? 1 : 0, delegate(int i) { Settings.VidFormat = i == 1 ? "gif" : "mp4"; });
                 string[] openKeys = { "editor", "player", "folder" };
-                RowLabel("Open in", Dpi.S(20), 2, 92); RowCombo(2, new[] { "XLCapture Editor", "Default video player", "Folder only" }, Math.Max(0, Array.IndexOf(openKeys, Settings.VidOpenIn)), delegate(int i) { Settings.VidOpenIn = openKeys[i]; });
+                RowLabel("Open in", Dpi.S(20), 2, 92); RowCombo(2, new[] { "XL-Capture Editor", "Default video player", "Folder only" }, Math.Max(0, Array.IndexOf(openKeys, Settings.VidOpenIn)), delegate(int i) { Settings.VidOpenIn = openKeys[i]; });
                 int[] delays = { 0, 3, 5, 10, 15, 30 };
                 var dl = RowLabel("Delay", Dpi.S(20), 3, 92); var dc = RowCombo(3, new[] { "No delay", "3 seconds", "5 seconds", "10 seconds", "15 seconds", "30 seconds" }, Math.Max(0, Array.IndexOf(delays, Settings.VidDelay)), delegate(int i) { Settings.VidDelay = delays[i]; });
                 dc.AccessibleName = "Delay before the recording starts"; tips.SetToolTip(dc, "Time from choosing what to record until the recording starts. A countdown shows on what is being recorded; Esc cancels it."); tips.SetToolTip(dl, tips.GetToolTip(dc));
@@ -710,7 +710,7 @@ namespace SnapLite
         void Run(ModeDef m)
         {
             try { Capturer.Deliver(Capturer.Run(m.Mode, m.Repeat)); }
-            catch (Exception ex) { MessageBox.Show("Capture failed: " + ex.Message, "XLCapture"); }
+            catch (Exception ex) { MessageBox.Show("Capture failed: " + ex.Message, "XL-Capture"); }
         }
     }
 
@@ -757,7 +757,7 @@ namespace SnapLite
                 keys[m.Key] = tb; Controls.Add(tb);
             }
             y = y0 + ((Modes.All.Length + 1) / 2) * 34 + 14;
-            var start = new ThemedCheck { Text = "Start XLCapture when I sign in to Windows", Location = new Point(18, y), Width = 420, Height = 26, Checked = IsAutostart() }; Controls.Add(start);
+            var start = new ThemedCheck { Text = "Start XL-Capture when I sign in to Windows", Location = new Point(18, y), Width = 420, Height = 26, Checked = IsAutostart() }; Controls.Add(start);
             Controls.Add(new Label { Text = "Off by default. Adds one entry to your user startup list.", Location = new Point(44, y + 24), AutoSize = true, ForeColor = Theme.Slate });
             var askDel = new ThemedCheck { Text = "Ask before deleting a capture", Location = new Point(18, y + 54), Width = 420, Height = 26, Checked = Settings.AskDelete }; Controls.Add(askDel);
             var ok = new FlatButton("Save", true) { Location = new Point(428, 550), Size = new Size(90, 34), DialogResult = DialogResult.OK };
@@ -772,13 +772,13 @@ namespace SnapLite
             };
         }
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        static bool IsAutostart() { try { using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && (k.GetValue("XLCapture") != null || k.GetValue("SnapLite") != null); } catch { return false; } }
+        static bool IsAutostart() { try { using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && (k.GetValue("XL-Capture") != null || k.GetValue("XLCapture") != null || k.GetValue("SnapLite") != null); } catch { return false; } }
         static void SetAutostart(bool on)
         {
             try
             {
                 using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey, true))
-                { k.DeleteValue("SnapLite", false); if (on) k.SetValue("XLCapture", "\"" + Application.ExecutablePath + "\" --tray"); else k.DeleteValue("XLCapture", false); }
+                { k.DeleteValue("SnapLite", false); k.DeleteValue("XLCapture", false); if (on) k.SetValue("XL-Capture", "\"" + Application.ExecutablePath + "\" --tray"); else k.DeleteValue("XL-Capture", false); }
             }
             catch { }
         }
