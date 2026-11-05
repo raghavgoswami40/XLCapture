@@ -340,7 +340,7 @@ namespace SnapLite
                 var r = new Rectangle(x0 + i * (CellW + gap), Dpi.S(8), CellW, Height - Dpi.S(16));
                 if (r.Right < 0 || r.Left > Width) continue;
                 var t = Items[i]; bool cur = IsCurrent(t);
-                using (var b = new SolidBrush(Color.White)) g.FillRectangle(b, r);
+                using (var b = new SolidBrush(Theme.White)) g.FillRectangle(b, r);
                 var ar = new Rectangle(r.X + Dpi.S(4), r.Y + Dpi.S(4), r.Width - Dpi.S(8), r.Height - Dpi.S(8));
                 Bitmap th = t.Doc != null && t.Path == null ? null : Thumb(t);
                 Bitmap live = null;
@@ -352,7 +352,7 @@ namespace SnapLite
                 }
                 else if (t.Badge == "MP4" || t.Badge == "AVI")
                 {
-                    using (var b = new SolidBrush(Theme.Ink)) g.FillRectangle(b, ar);
+                    using (var b = new SolidBrush(Theme.Charcoal)) g.FillRectangle(b, ar);
                     Icons.Draw(g, Ic.Video, new RectangleF(ar.X + ar.Width / 2 - Dpi.S(18), ar.Y + ar.Height / 2 - Dpi.S(18), Dpi.S(36), Dpi.S(36)), Color.White);
                 }
                 if (live != null) live.Dispose();
@@ -370,7 +370,7 @@ namespace SnapLite
                     using (var path = Rounded(dr, Dpi.S(6)))
                     {
                         using (var sh = new SolidBrush(Color.FromArgb(40, Theme.Ink))) { g.TranslateTransform(0, Dpi.F(1.5f)); g.FillPath(sh, path); g.ResetTransform(); }
-                        using (var b = new SolidBrush(overDelete ? Theme.Mark : Color.White)) g.FillPath(b, path);
+                        using (var b = new SolidBrush(overDelete ? Theme.Mark : Theme.White)) g.FillPath(b, path);
                         if (!overDelete) using (var pen = new Pen(Theme.Rule)) g.DrawPath(pen, path);
                     }
                     int pad = Dpi.S(6);

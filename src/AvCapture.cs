@@ -225,6 +225,7 @@ namespace SnapLite
     {
         class Click { public Point At; public long Stamp; }
         static readonly List<Click> clicks = new List<Click>(); static Thread watcher; static volatile bool on;
+        public static volatile int Presses;      // how many times a mouse button has gone down (the recorder's cursor path notes each new one)
         const double AnimSeconds = 0.55;
 
         public static void Start()
@@ -236,6 +237,7 @@ namespace SnapLite
                 while (on)
                 {
                     bool down = (Native.GetAsyncKeyState(0x01) & 0x8000) != 0 || (Native.GetAsyncKeyState(0x02) & 0x8000) != 0;
+                    if (down && !wasDown) Presses++;
                     if (down && !wasDown) lock (clicks) { clicks.Add(new Click { At = Native.CursorPos, Stamp = Stopwatch.GetTimestamp() }); if (clicks.Count > 8) clicks.RemoveAt(0); }
                     wasDown = down; Thread.Sleep(6);
                 }

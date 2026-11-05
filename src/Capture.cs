@@ -519,7 +519,7 @@ namespace SnapLite
                 foreach (var row in rows)
                 {
                     var ksz = g.MeasureString(row.Key, kf); var kr = new RectangleF(r.X + Dpi.S(20), y + Dpi.S(3), Math.Max(Dpi.S(38), ksz.Width + Dpi.S(14)), Dpi.S(21));
-                    using (var p = Theme.RoundRect(kr, Dpi.S(5))) using (var b = new SolidBrush(Theme.Ink)) g.FillPath(b, p);
+                    using (var p = Theme.RoundRect(kr, Dpi.S(5))) using (var b = new SolidBrush(Theme.Charcoal)) g.FillPath(b, p);
                     using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center }) g.DrawString(row.Key, kf, Brushes.White, kr, sf);
                     g.DrawString(row.Value, tf, new SolidBrush(Theme.InkSoft), r.X + Dpi.S(20) + keyW + Dpi.S(8), y + Dpi.S(5));
                     y += rowH;
@@ -533,7 +533,7 @@ namespace SnapLite
             using (var f = Theme.Label(8f))
             {
                 var sz = g.MeasureString(text, f); y = Math.Max(2, y);
-                using (var b = new SolidBrush(Theme.Ink)) g.FillRectangle(b, x, y, sz.Width + Dpi.S(14), sz.Height + 4);
+                using (var b = new SolidBrush(Theme.Charcoal)) g.FillRectangle(b, x, y, sz.Width + Dpi.S(14), sz.Height + 4);
                 g.DrawString(text, f, Brushes.White, x + Dpi.S(7), y + 2);
             }
         }

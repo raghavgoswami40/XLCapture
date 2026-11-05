@@ -20,7 +20,7 @@ namespace SnapLite
             Text = "Add videos"; Icon = AppIcon.Get(); BackColor = Theme.Sheet; ForeColor = Theme.Ink; Font = Theme.Body(9f); FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent; AutoScaleDimensions = new SizeF(96f, 96f); AutoScaleMode = AutoScaleMode.Dpi; ClientSize = new Size(720, 440);
             Controls.Add(new Label { Text = "The videos are joined in this order, the first one first.", Location = new Point(20, 16), Size = new Size(680, 24), ForeColor = Theme.Slate, Font = Theme.Body(10f) });
-            list = new ListView { Location = new Point(20, 48), Size = new Size(680, 230), View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = false, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, ForeColor = Theme.Ink, Font = Theme.Body(10f), AccessibleName = "Videos to join, in order" };
+            list = new ListView { Location = new Point(20, 48), Size = new Size(680, 230), View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = false, BorderStyle = BorderStyle.FixedSingle, BackColor = Theme.White, ForeColor = Theme.Ink, Font = Theme.Body(10f), AccessibleName = "Videos to join, in order" };
             list.Columns.Add("Video", 410); list.Columns.Add("Length", 120, HorizontalAlignment.Right); list.Columns.Add("Size", 120, HorizontalAlignment.Right);
             list.SelectedIndexChanged += delegate { Sync(); };
             Controls.Add(list);
@@ -93,7 +93,7 @@ namespace SnapLite
             Text = "Add from the XL-Capture library"; Icon = AppIcon.Get(); BackColor = Theme.Sheet; ForeColor = Theme.Ink; Font = Theme.Body(9f); FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent; AutoScaleDimensions = new SizeF(96f, 96f); AutoScaleMode = AutoScaleMode.Dpi; ClientSize = new Size(640, 430);
             Controls.Add(new Label { Text = "Choose one or more videos (hold Ctrl or Shift to choose several).", Location = new Point(20, 16), Size = new Size(600, 24), ForeColor = Theme.Slate, Font = Theme.Body(10f) });
-            list = new ListView { Location = new Point(20, 48), Size = new Size(600, 280), View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = true, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, ForeColor = Theme.Ink, Font = Theme.Body(10f), AccessibleName = "Videos in the library" };
+            list = new ListView { Location = new Point(20, 48), Size = new Size(600, 280), View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = true, BorderStyle = BorderStyle.FixedSingle, BackColor = Theme.White, ForeColor = Theme.Ink, Font = Theme.Body(10f), AccessibleName = "Videos in the library" };
             list.Columns.Add("Video", 270); list.Columns.Add("Recorded", 210); list.Columns.Add("Size", 100, HorizontalAlignment.Right);
             try
             {

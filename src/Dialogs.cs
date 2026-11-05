@@ -58,7 +58,7 @@ namespace SnapLite
             }
             else if (OnDark) { fill = down ? Color.FromArgb(70, 255, 255, 255) : hover ? Color.FromArgb(40, 255, 255, 255) : Color.Transparent; line = Color.FromArgb(150, 255, 255, 255); ink = Color.White; }
             else if (Quiet) { fill = down ? Theme.Press : hover ? Theme.Hover : Color.Transparent; line = Color.Transparent; ink = Theme.InkSoft; }
-            else { fill = down ? Theme.Press : hover ? Theme.Hover : Color.White; line = hover || down ? Theme.Mist : Theme.Line; ink = Theme.Ink; }
+            else { fill = down ? Theme.Press : hover ? Theme.Hover : Theme.White; line = hover || down ? Theme.Mist : Theme.Line; ink = Theme.Ink; }
             float rad = Dpi.F(Theme.Radius);
             using (var p = Theme.RoundRect(r, rad))
             {
@@ -121,7 +121,7 @@ namespace SnapLite
             Theme.Backdrop(g, Parent != null ? Parent.BackColor : Color.White, 0, 0, Width, Height);
             float pw = focus ? Dpi.F(1.5f) : 1f, ins = pw / 2f + 0.5f; var r = new RectangleF(ins, ins, Width - 2 * ins - 1f, Height - 2 * ins - 1f); float rad = Dpi.F(Theme.Radius);
             Color frame = !Enabled ? Theme.Rule : focus ? Theme.Accent : hover ? Theme.Mist : Theme.Line;
-            using (var p = Theme.RoundRect(r, rad)) { using (var b = new SolidBrush(Enabled ? Color.White : Theme.Sheet)) g.FillPath(b, p); using (var pen = new Pen(frame, pw)) g.DrawPath(pen, p); }
+            using (var p = Theme.RoundRect(r, rad)) { using (var b = new SolidBrush(Enabled ? Theme.White : Theme.Sheet)) g.FillPath(b, p); using (var pen = new Pen(frame, pw)) g.DrawPath(pen, p); }
             int tab = Dpi.S(28);
             float cx = r.Right - Dpi.F(16), cy = Height / 2f, d = Dpi.F(4f);
             using (var pen = new Pen(!Enabled ? Theme.Mist : open ? Theme.Accent : Theme.Slate, Dpi.F(1.6f)) { StartCap = System.Drawing.Drawing2D.LineCap.Round, EndCap = System.Drawing.Drawing2D.LineCap.Round, LineJoin = System.Drawing.Drawing2D.LineJoin.Round })
@@ -151,7 +151,7 @@ namespace SnapLite
             using (var p = Theme.RoundRect(box, Dpi.S(5)))
             {
                 if (Checked) using (var b = new SolidBrush(!Enabled ? Theme.Rule : hover ? Theme.AccentDark : Theme.Accent)) g.FillPath(b, p);
-                else { using (var b = new SolidBrush(hover ? Theme.Hover : Color.White)) g.FillPath(b, p); using (var pen = new Pen(!Enabled ? Theme.Rule : hover ? Theme.Slate : Theme.Mist, Dpi.F(1.2f))) g.DrawPath(pen, p); }
+                else { using (var b = new SolidBrush(hover ? Theme.Hover : Theme.White)) g.FillPath(b, p); using (var pen = new Pen(!Enabled ? Theme.Rule : hover ? Theme.Slate : Theme.Mist, Dpi.F(1.2f))) g.DrawPath(pen, p); }
             }
             if (Checked) using (var pen = new Pen(Color.White, Dpi.F(2f)) { StartCap = System.Drawing.Drawing2D.LineCap.Round, EndCap = System.Drawing.Drawing2D.LineCap.Round, LineJoin = System.Drawing.Drawing2D.LineJoin.Round })
                 g.DrawLines(pen, new[] { new PointF(box.X + s * 0.25f, box.Y + s * 0.52f), new PointF(box.X + s * 0.43f, box.Y + s * 0.70f), new PointF(box.X + s * 0.75f, box.Y + s * 0.30f) });
@@ -174,7 +174,7 @@ namespace SnapLite
             var g = e.Graphics; g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             Theme.Backdrop(g, Parent != null ? Parent.BackColor : Color.White, ClientRectangle);
             int s = Dpi.S(20); var box = new RectangleF(1.5f, (Height - s) / 2f, s, s);
-            using (var b = new SolidBrush(hover && !Checked ? Theme.Hover : Color.White)) g.FillEllipse(b, box);
+            using (var b = new SolidBrush(hover && !Checked ? Theme.Hover : Theme.White)) g.FillEllipse(b, box);
             using (var pen = new Pen(Checked ? Theme.Accent : hover ? Theme.Slate : Theme.Mist, Checked ? Dpi.F(1.8f) : Dpi.F(1.2f))) g.DrawEllipse(pen, box);
             if (Checked) using (var b = new SolidBrush(Theme.Accent)) g.FillEllipse(b, box.X + s * 0.27f, box.Y + s * 0.27f, s * 0.46f, s * 0.46f);
             if (Focused && ShowFocusCues) using (var pen = new Pen(Theme.Accent, Dpi.F(1.5f))) g.DrawEllipse(pen, box.X - 1f, box.Y - 2f, s + 3f, s + 4f);
@@ -191,7 +191,7 @@ namespace SnapLite
             using (var f = new Form
             {
                 Text = title, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false, StartPosition = FormStartPosition.CenterParent,
-                BackColor = Color.White, Font = Theme.Body(10f), Icon = AppIcon.Get(), ClientSize = Dpi.S(460, 214)
+                BackColor = Theme.White, Font = Theme.Body(10f), Icon = AppIcon.Get(), ClientSize = Dpi.S(460, 214)
             })
             {
                 var q = new Label { Text = text, AutoSize = false, Location = new Point(Dpi.S(28), Dpi.S(26)), Size = Dpi.S(404, 72), ForeColor = Theme.Ink, Font = Theme.Semi(11f) };
@@ -213,7 +213,7 @@ namespace SnapLite
             using (var f = new Form
             {
                 Text = title, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false, TopMost = true,
-                StartPosition = owner == null ? FormStartPosition.CenterScreen : FormStartPosition.CenterParent, BackColor = Color.White, Font = Theme.Body(10f), Icon = AppIcon.Get(), ClientSize = Dpi.S(460, 176)
+                StartPosition = owner == null ? FormStartPosition.CenterScreen : FormStartPosition.CenterParent, BackColor = Theme.White, Font = Theme.Body(10f), Icon = AppIcon.Get(), ClientSize = Dpi.S(460, 176)
             })
             {
                 var q = new Label { Text = text, AutoSize = false, Location = new Point(Dpi.S(28), Dpi.S(26)), Size = Dpi.S(404, 92), ForeColor = Theme.Ink, Font = Theme.Body(10.5f) };
@@ -247,7 +247,7 @@ namespace SnapLite
         {
             using (var f = Base(title, 480, 220))
             {
-                var tb = new TextBox { Multiline = true, AcceptsReturn = true, Text = initial, Location = new Point(Dpi.S(20), Dpi.S(20)), Size = Dpi.S(440, 118), Font = Theme.Body(11f), BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White };
+                var tb = new TextBox { Multiline = true, AcceptsReturn = true, Text = initial, Location = new Point(Dpi.S(20), Dpi.S(20)), Size = Dpi.S(440, 118), Font = Theme.Body(11f), BorderStyle = BorderStyle.FixedSingle, BackColor = Theme.White };
                 var ok = new FlatButton("OK", true) { DialogResult = DialogResult.OK, Location = new Point(Dpi.S(284), Dpi.S(160)), Size = Dpi.S(84, 38) };
                 var cancel = new FlatButton("Cancel", false) { DialogResult = DialogResult.Cancel, Location = new Point(Dpi.S(376), Dpi.S(160)), Size = Dpi.S(84, 38) };
                 var hint = new Label { Text = "Enter adds a line. Ctrl+Enter confirms.", AutoSize = false, Location = new Point(Dpi.S(20), Dpi.S(166)), Size = Dpi.S(254, 24), ForeColor = Theme.Slate, Font = Theme.Body(9f) };

@@ -256,7 +256,7 @@ namespace SnapLite
                 {
                     var sz = g.MeasureString(label, f);
                     var lr = new RectangleF(r.Left, Math.Max(2, r.Top - sz.Height - 6), sz.Width + 12, sz.Height + 2);
-                    using (var b = new SolidBrush(Theme.Ink)) g.FillRectangle(b, lr);
+                    using (var b = new SolidBrush(Theme.Charcoal)) g.FillRectangle(b, lr);
                     g.DrawString(label, f, Brushes.White, lr.X + 6, lr.Y + 1);
                 }
             }

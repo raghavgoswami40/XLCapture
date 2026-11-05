@@ -1,4 +1,4 @@
-﻿// XL-Capture Editor (Snagit-style): menu bar, ribbon of modes and tools, Quick Styles + Tool Properties panel,
+// XL-Capture Editor (Snagit-style): menu bar, ribbon of modes and tools, Quick Styles + Tool Properties panel,
 // bottom bar and recent-captures tray. One window; captures switch inside it.
 using System;
 using System.Collections.Generic;
@@ -87,6 +87,7 @@ namespace SnapLite
             Main.Activate();
         }
         public static void ShowLibrary() { ShowEditor(); Main.SetMode(true); }
+        static void ShowCaptureWindow() { if (Hub.Instance != null && !Hub.Instance.IsDisposed) Hub.Instance.ShowHub(); }
 
         public EditorForm()
         {
@@ -323,9 +324,13 @@ namespace SnapLite
         MenuStrip BuildMenu()
         {
             var ms = new MenuStrip { BackColor = Theme.Sheet, Font = Theme.Body(9.5f), Renderer = new ThemeRenderer(), Padding = Dpi.P(6, 2, 0, 2), ImageScalingSize = Dpi.S(20, 20) };
-            ms.Items.Add(new ToolStripLabel(MenuMark(Dpi.S(22))) { AutoSize = false, Size = Dpi.S(22, 22), ImageScaling = ToolStripItemImageScaling.SizeToFit, Margin = Dpi.P(0, 0, 6, 0) });
+            // the logo brings the capture window in front of the editor
+            var mark = new ToolStripLabel(MenuMark(Dpi.S(22))) { AutoSize = false, Size = Dpi.S(22, 22), ImageScaling = ToolStripItemImageScaling.SizeToFit, Margin = Dpi.P(0, 0, 6, 0), ToolTipText = "Show the capture window", AccessibleName = "Show the capture window" };
+            mark.Click += delegate { ShowCaptureWindow(); };
+            ms.Items.Add(mark);
             ms.Items.Add(DD(Ic.Open, "&File", "",
                 MI("New capture", "Ctrl+N", delegate { if (NewCaptureRequested != null) NewCaptureRequested(); }),
+                MI("Show capture window", null, delegate { ShowCaptureWindow(); }),
                 MI("New blank image...", null, delegate { NewBlank(); }), MI("New image from clipboard", null, delegate { NewFromClipboard(); }),
                 MI("Open...", "Ctrl+O", delegate { OpenFile(); }), new ToolStripSeparator(),
                 M("Save project", "Ctrl+S", delegate { SaveProject(false); }), M("Save project as...", "Ctrl+Shift+S", delegate { SaveProject(true); }),
@@ -341,14 +346,17 @@ namespace SnapLite
             var filt = BuildFilterMenu(); filt.Text = "Filters"; img.DropDownItems.Add(filt);
             ms.Items.Add(img);
             ms.Items.Add(DD(Ic.Video, "&Video", "",
-                MI("Open a recording...", null, delegate { OpenRecording(); }), MI("Trim a video...", null, delegate { OpenRecording(); }), new ToolStripSeparator(), MI("Add a shape to this video", null, delegate { DrawOnVideo(Tool.Shape); }), MI("Blur part of this video", null, delegate { DrawOnVideo(Tool.Blur); })));
+                MI("Open a recording...", null, delegate { OpenRecording(); }), MI("Trim a video...", null, delegate { OpenRecording(); }),
+                MI("Edit in the video editor...", null, delegate { if (videoMode) EditInVideoEditor(); else { var p = PickVideoFile(); if (p != null) VideoEditorForm.OpenVideo(p); } }),
+                MI("Open a video project...", null, delegate { using (var d = new OpenFileDialog { Filter = "XL-Capture video project|*" + VProject.Ext, InitialDirectory = Settings.Folder }) if (d.ShowDialog(this) == DialogResult.OK) VideoEditorForm.OpenProject(d.FileName); }), new ToolStripSeparator(), MI("Add a shape to this video", null, delegate { DrawOnVideo(Tool.Shape); }), MI("Blur part of this video", null, delegate { DrawOnVideo(Tool.Blur); })));
             var share = BuildShareMenu(); share.Text = "&Share"; ms.Items.Add(share);
             var showTray = new ToolStripMenuItem("Recent tray") { Checked = true, CheckOnClick = true }; showTray.CheckedChanged += delegate { trayOn = showTray.Checked; ApplyTray(); };
             var showRight = new ToolStripMenuItem("Side panel") { Checked = true, CheckOnClick = true }; showRight.CheckedChanged += delegate { rightOn = showRight.Checked; ApplyRight(); };
             ms.Items.Add(DD(Ic.ZoomIn, "&View", "",
                 M("Zoom in", "Ctrl++", delegate { canvas.SetZoom(canvas.Zoom * 1.25f); }), M("Zoom out", "Ctrl+-", delegate { canvas.SetZoom(canvas.Zoom / 1.25f); }),
                 M("Actual size", "Ctrl+1", delegate { canvas.SetZoom(1f); }), M("Fit in window", "Ctrl+0", delegate { Fit(); }), new ToolStripSeparator(),
-                MI("Library", "Ctrl+L", delegate { SetMode(!libraryMode); }), showTray, showRight));
+                MI("Library", "Ctrl+L", delegate { SetMode(!libraryMode); }), showTray, showRight, new ToolStripSeparator(), ThemeSwitch.MenuItem()));
+            ms.Items.Add(ThemeSwitch.StripButton(this, Dpi.S(18)));
             ms.Items.Add(DD(Ic.Question, "&Help", "",
                 MI("Keyboard shortcuts", null, delegate { MessageBox.Show(this, "Tools: V move, A arrow, T text, C callout, R shape, G stamp, N step, F fill, P pen, M marker, H highlighter, Z magnify, O spotlight, B blur, K crop, X cut out, W smart move, E/J/Q/Y selections, I eyedropper.\n\nCtrl+Z undo, Ctrl+Y redo, Ctrl+C copy, Ctrl+Shift+C copy all, Ctrl+V paste, Ctrl+D duplicate, Del delete, arrows nudge, Shift constrains, Space+drag pans, Ctrl+wheel zooms.", "Shortcuts"); })));
             return ms;
@@ -379,7 +387,7 @@ namespace SnapLite
             foreach (var c in chips)
             {
                 bool on = (string)c.Tag == trayFilter;
-                c.BackColor = on ? Theme.AccentSoft : Color.White; c.ForeColor = Theme.Ink;
+                c.BackColor = on ? Theme.AccentSoft : Theme.White; c.ForeColor = Theme.Ink;
                 c.FlatAppearance.BorderColor = on ? Theme.AccentSoft : Theme.Rule; c.FlatAppearance.MouseOverBackColor = on ? Theme.AccentSoftHover : Theme.CobaltTint;
                 c.AccessibleDescription = on ? "selected" : "";
             }
@@ -514,6 +522,7 @@ namespace SnapLite
             m.Items.Add("Open", null, delegate { OpenTrayItem(t); });
             if (t.Path != null)
             {
+                if (t.Path.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)) m.Items.Add("Edit in the video editor", null, delegate { if (IsOpenVideo(t.Path)) EditInVideoEditor(); else VideoEditorForm.OpenVideo(t.Path); });
                 m.Items.Add("Show in folder", null, delegate { System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + t.Path + "\""); });
                 m.Items.Add("Tags...", null, delegate { EditTags(t.Path); });
                 m.Items.Add(new ToolStripSeparator());
@@ -660,6 +669,11 @@ namespace SnapLite
         {
             using (var d = new OpenFileDialog { InitialDirectory = Settings.Folder, Filter = "Recordings|*.mp4;*.avi;*.gif" })
                 if (d.ShowDialog(this) == DialogResult.OK) OpenVideo(d.FileName);
+        }
+        string PickVideoFile()
+        {
+            using (var d = new OpenFileDialog { InitialDirectory = Settings.Folder, Filter = "Videos|*.mp4;*.mov;*.wmv;*.avi;*.m4v;*.mkv;*.webm" })
+                return d.ShowDialog(this) == DialogResult.OK ? d.FileName : null;
         }
 
         // ------------------------------------------------------------ tools and the side panel
@@ -948,7 +962,7 @@ namespace SnapLite
             foreach (var gl in glyphs)
             {
                 var g2 = gl;
-                var b = new Button { Width = Dpi.S(40), Height = Dpi.S(40), FlatStyle = FlatStyle.Flat, BackColor = S.Stamp == g2 ? Theme.CobaltTint : Color.White, Margin = new Padding(0, 0, Dpi.S(4), Dpi.S(4)), Cursor = Theme.Hand, Image = Icons.Get(g2, Dpi.S(24), S.Stroke), AccessibleName = g2 + " stamp" };
+                var b = new Button { Width = Dpi.S(40), Height = Dpi.S(40), FlatStyle = FlatStyle.Flat, BackColor = S.Stamp == g2 ? Theme.CobaltTint : Theme.White, Margin = new Padding(0, 0, Dpi.S(4), Dpi.S(4)), Cursor = Theme.Hand, Image = Icons.Get(g2, Dpi.S(24), S.Stroke), AccessibleName = g2 + " stamp" };
                 b.FlatAppearance.BorderColor = S.Stamp == g2 ? Theme.Cobalt : Theme.Rule;
                 b.Click += delegate { S.Stamp = g2; S.Raise(); RebuildRight(); };
                 f.Controls.Add(b);
@@ -970,7 +984,7 @@ namespace SnapLite
             {
                 var a = items[i].Value;
                 var b = new Button { Text = "   " + items[i].Key, Image = Icons.Get(ic[i], Dpi.S(20), Theme.Ink), TextImageRelation = TextImageRelation.ImageBeforeText, ImageAlign = ContentAlignment.MiddleLeft, TextAlign = ContentAlignment.MiddleLeft,
-                    Width = RowW, Height = Dpi.S(40), FlatStyle = FlatStyle.Flat, BackColor = Color.White, Cursor = Theme.Hand, Font = Theme.Body(10f), Margin = new Padding(0, 0, 0, Dpi.S(4)), Padding = Dpi.P(8, 0, 0, 0) };
+                    Width = RowW, Height = Dpi.S(40), FlatStyle = FlatStyle.Flat, BackColor = Theme.White, Cursor = Theme.Hand, Font = Theme.Body(10f), Margin = new Padding(0, 0, 0, Dpi.S(4)), Padding = Dpi.P(8, 0, 0, 0) };
                 b.FlatAppearance.BorderColor = Theme.Rule; b.FlatAppearance.MouseOverBackColor = Theme.CobaltTint;
                 b.Click += delegate { if (cur != null) a(); };
                 rightFlow.Controls.Add(b);

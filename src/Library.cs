@@ -76,7 +76,7 @@ namespace SnapLite
 
             var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = Dpi.S(52), BackColor = Theme.Sheet, Padding = Dpi.P(12, 10, 12, 0), WrapContents = false };
             bar.Paint += delegate(object s, PaintEventArgs e) { using (var p = new Pen(Theme.Rule)) e.Graphics.DrawLine(p, 0, bar.Height - 1, bar.Width, bar.Height - 1); };
-            search = new TextBox { Width = Dpi.S(240), Font = Theme.Body(10f), BorderStyle = BorderStyle.FixedSingle, Margin = new Padding(0, 0, Dpi.S(10), 0), BackColor = Color.White };
+            search = new TextBox { Width = Dpi.S(240), Font = Theme.Body(10f), BorderStyle = BorderStyle.FixedSingle, Margin = new Padding(0, 0, Dpi.S(10), 0), BackColor = Theme.White };
             search.TextChanged += delegate { RefreshList(); };
             filter = new ThemedCombo { Width = Dpi.S(160), Margin = new Padding(0, 0, Dpi.S(8), 0), Font = Theme.Body(9.5f) };
             sort = new ThemedCombo { Width = Dpi.S(140), Margin = new Padding(0, 0, Dpi.S(8), 0), Font = Theme.Body(9.5f) };

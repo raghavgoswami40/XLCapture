@@ -15,7 +15,7 @@ namespace SnapLite
         public SlidePackOptionsForm(string template, string existing)
         {
             Text = "Slide pack"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false; Icon = AppIcon.Get();
-            StartPosition = FormStartPosition.CenterParent; BackColor = Color.White; Font = Theme.Body(9.5f); ClientSize = Dpi.S(640, 388);
+            StartPosition = FormStartPosition.CenterParent; BackColor = Theme.White; Font = Theme.Body(9.5f); ClientSize = Dpi.S(640, 388);
             Template = template ?? ""; Existing = existing ?? "";
             var head = new Label { AutoSize = false, Location = new Point(Dpi.S(24), Dpi.S(20)), Size = Dpi.S(592, 30), Font = Theme.Semi(15f), ForeColor = Theme.Ink, Text = "Build the slide pack" };
             var sub = new Label { AutoSize = false, Location = new Point(Dpi.S(24), Dpi.S(54)), Size = Dpi.S(592, 40), ForeColor = Theme.Slate, Text = "XL-Capture saves a folder with one picture per screen and the step texts. Claude then builds the PowerPoint from it." };
@@ -54,7 +54,7 @@ namespace SnapLite
         public SlidePackDoneForm(string dir, string prompt, bool copied)
         {
             Text = "Slide pack saved"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false; Icon = AppIcon.Get();
-            StartPosition = FormStartPosition.CenterParent; BackColor = Color.White; Font = Theme.Body(9.5f); ClientSize = Dpi.S(620, 292);
+            StartPosition = FormStartPosition.CenterParent; BackColor = Theme.White; Font = Theme.Body(9.5f); ClientSize = Dpi.S(620, 292);
             var head = new Label { AutoSize = false, Location = new Point(Dpi.S(24), Dpi.S(20)), Size = Dpi.S(572, 30), Font = Theme.Semi(15f), ForeColor = Theme.Ink, Text = copied ? "Prompt copied to the clipboard" : "Slide pack saved" };
             var where = new Label { AutoSize = false, Location = new Point(Dpi.S(24), Dpi.S(56)), Size = Dpi.S(572, 40), ForeColor = Theme.Slate, Text = "The slide pack is saved in:\n" + dir, AutoEllipsis = true };
             var box = new TextBox { Location = new Point(Dpi.S(24), Dpi.S(104)), Size = Dpi.S(572, 96), Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.FixedSingle, BackColor = Theme.Sheet, Text = prompt, AccessibleName = "The prompt for Claude" };

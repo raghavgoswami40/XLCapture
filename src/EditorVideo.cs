@@ -27,6 +27,7 @@ namespace SnapLite
             videoView.FileChanged += delegate { RecentTray.Forget(videoView.Path); RefreshTray(); UpdateSessionLabel(); };
             videoView.HistoryChanged += delegate { SyncHistoryButtons(); };
             videoView.AnnotateChanged += delegate(bool on) { OnVideoAnnotate(on); };
+            videoView.EditRequested += delegate { EditInVideoEditor(); };
             videoView.FrameToEditor += delegate(System.Drawing.Bitmap b, string name) { OpenDoc(new Doc(b) { Name = name, Dirty = true }); Info("The frame is open as a picture. The video is in the recent tray."); };
             center.Controls.Add(videoView); return videoView;
         }
@@ -121,6 +122,14 @@ namespace SnapLite
             if (!on) { tray.CurrentDoc = Doc; tray.CurrentPath = Doc == null ? null : (Doc.ProjectPath ?? Doc.Path); tray.Invalidate(); RebuildRight(); UpdateStatus(); }
         }
         bool IsOpenVideo(string path) { return videoMode && videoView != null && Same(videoView.Path, path); }
+        // the open video in the video editor; shapes and blurs not yet on it are put on it (or left off) first, as when leaving it
+        void EditInVideoEditor()
+        {
+            if (!videoMode || videoView == null || videoView.Path == null) { Info("Open a video first."); return; }
+            if (videoView.Busy) { Info("One moment: the video is still being changed."); return; }
+            var path = videoView.Path; if (!LeaveVideo()) return;
+            VideoEditorForm.OpenVideo(path);
+        }
     }
 
     // A small modal "please wait" while something runs in the background (putting the shapes and blurs on a video before leaving it). It closes itself when done() is true.

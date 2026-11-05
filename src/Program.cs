@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
@@ -25,6 +25,9 @@ namespace SnapLite
             Settings.DevFile = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "xlcapture-dev-settings.txt"); LibraryStore.DevFile = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "xlcapture-dev-library.txt");
 #endif
             Settings.Load(); Hub.LoadProfiles();
+            Theme.Use(Settings.DarkMode);
+            // every window, whichever kind, is brought into the theme as it appears (and its boxes as they are added)
+            Application.Idle += delegate { foreach (Form f in Application.OpenForms) ThemeSwitch.Fit(f); };
             SkillInstaller.EnsureInstalled();
 #if DEVCHECKS      // the developer's test switches: left out of the program that is shared
             if (args.Length >= 1 && args[0] == "--editor-shot") return DevChecks.EditorShot(args);
@@ -64,6 +67,8 @@ namespace SnapLite
             if (args.Length >= 1 && args[0] == "--pump-probe") return DevChecks.PumpProbe(args);
             if (args.Length >= 1 && args[0] == "--video-timing-test") return DevChecks.VideoTimingTest(args);
             if (args.Length >= 1 && args[0] == "--video-editor-test") return DevChecks.VideoEditorTest(args);
+            if (args.Length >= 1 && args[0] == "--video-studio-test") return DevChecks.VideoStudioTest(args);
+            if (args.Length >= 1 && args[0] == "--theme-shot") return DevChecks.ThemeShot(args);
             if (args.Length >= 1 && args[0] == "--stitch-test") return DevChecks.StitchTest(args);
             if (args.Length >= 1 && args[0] == "--proc-test") return DevChecks.ProcTest(args);
             if (args.Length >= 1 && args[0] == "--editor-test") return DevChecks.EditorTest(args);

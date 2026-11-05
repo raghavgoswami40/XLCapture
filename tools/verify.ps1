@@ -40,6 +40,7 @@ try {
   Run "picture and video picks click a window like a session does" @('--smartpick-test', "`"$Work\smartpick.log`"") "$Work\smartpick.log" 60 "ALL PASSED"
   Run "canvas picks up an existing shape" @('--pick-test', "`"$Work\pick.log`"") "$Work\pick.log" 60 "ALL PASSED"
   Run "a video recording opens in the editor; trim, cut, undo" @('--video-editor-test', "`"$Work\video-editor.log`"", "`"$Work\videotest`"", "`"$shots\vid`"") "$Work\video-editor.log" 240 "ALL PASSED"
+  Run "the video editor: annotations, zoom, transitions, split, export, project" @('--video-studio-test', "`"$Work\videotest`"", "`"$shots\studio`"", "`"$Work\video-studio.log`"") "$Work\video-studio.log" 300 "ALL PASSED"
   Run "Blur all text blurs the text and nothing else" @('--blur-text-test', "`"$Work\blur-text.log`"", "`"$shots\bt`"") "$Work\blur-text.log" 120 "ALL PASSED"
   Run "editor opens without an exception" @('--open-editor', "`"$Work\open-editor.log`"") "$Work\open-editor.log" 60 "done"
   if ($sess -and (Test-Path $sess)) {

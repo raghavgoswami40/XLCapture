@@ -13,7 +13,7 @@ namespace SnapLite
         public CursorOptionsForm()
         {
             Text = "Cursor"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false; StartPosition = FormStartPosition.CenterParent;
-            BackColor = Color.White; Font = Theme.Body(10f); Icon = AppIcon.Get(); ClientSize = Dpi.S(380, 346);
+            BackColor = Theme.White; Font = Theme.Body(10f); Icon = AppIcon.Get(); ClientSize = Dpi.S(380, 346);
             int m = Dpi.S(24), w = Dpi.S(380) - 2 * m;
             hl = new ThemedCheck { Text = "Highlight cursor", Checked = Settings.VidHighlight, Width = Dpi.S(220), Location = new Point(m, Dpi.S(24)), Font = Theme.Semi(10.5f), ForeColor = Theme.Ink };
             hlColor = new ColorSwatch(Settings.VidHighlightColor) { Title = "Highlight colour", Location = new Point(m + w - Dpi.S(64), Dpi.S(22)), AccessibleName = "Highlight colour" };

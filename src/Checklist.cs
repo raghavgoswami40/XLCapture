@@ -29,7 +29,7 @@ namespace SnapLite
 
             header = new Panel { Dock = DockStyle.Top, Height = Dpi.S(92), BackColor = Theme.Charcoal }; EnableDoubleBuffer(header); header.Paint += PaintHeader;
             pager = new Panel { Dock = DockStyle.Top, Height = Dpi.S(150), BackColor = Theme.Sheet }; EnableDoubleBuffer(pager); pager.Paint += PaintPager; pager.MouseDown += PagerClicked;
-            list = new ListBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, DrawMode = DrawMode.OwnerDrawVariable, BackColor = Color.White, IntegralHeight = false, AccessibleName = "Actions of this task" };
+            list = new ListBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, DrawMode = DrawMode.OwnerDrawVariable, BackColor = Theme.White, IntegralHeight = false, AccessibleName = "Actions of this task" };
             list.MeasureItem += Measure; list.DrawItem += Draw; list.MouseDown += Clicked;
             var foot = new Panel { Dock = DockStyle.Bottom, Height = Dpi.S(196), BackColor = Theme.Sheet };
             foot.Paint += delegate(object s, PaintEventArgs e) { using (var p = new Pen(Theme.Rule)) e.Graphics.DrawLine(p, 0, 0, foot.Width, 0); };

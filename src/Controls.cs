@@ -1,4 +1,4 @@
-﻿// Themed controls: colour chip with palette popup, compact numeric field, section label.
+// Themed controls: colour chip with palette popup, compact numeric field, section label.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -140,7 +140,7 @@ namespace SnapLite
         public NumField(decimal min, decimal max, decimal val, int width)
         {
             Minimum = min; Maximum = max; Value = Math.Max(min, Math.Min(max, val)); Width = Dpi.S(width); Font = Theme.Body(9f);
-            BorderStyle = BorderStyle.FixedSingle; BackColor = Color.White; Margin = new Padding(2, Dpi.S(5), 2, 0);
+            BorderStyle = BorderStyle.FixedSingle; BackColor = Theme.White; Margin = new Padding(2, Dpi.S(5), 2, 0);
         }
     }
 
@@ -236,7 +236,7 @@ namespace SnapLite
             var shape = new RectangleF(Dpi.S(6) + 0.5f, Dpi.S(3) + 0.5f, Width - Dpi.S(12) - 1, Height - Dpi.S(6) - 1);
             using (var p = Theme.RoundRect(shape, Dpi.S(10)))
             {
-                if (Selected) { using (var b = new SolidBrush(Color.White)) g.FillPath(b, p); using (var pen = new Pen(Theme.Rule)) g.DrawPath(pen, p); }
+                if (Selected) { using (var b = new SolidBrush(Theme.White)) g.FillPath(b, p); using (var pen = new Pen(Theme.Rule)) g.DrawPath(pen, p); }
                 else if (hover) using (var b = new SolidBrush(Theme.Hover)) g.FillPath(b, p);
             }
             int s = Dpi.S(24);
@@ -278,7 +278,7 @@ namespace SnapLite
                 for (int i = 0; i < keys.Length; i++)
                 {
                     var r = new RectangleF(x + 0.5f, y + 0.5f, widths[i] - 1, h - 1);
-                    using (var p = Theme.RoundRect(r, Dpi.F(5))) { using (var b = new SolidBrush(Color.White)) g.FillPath(b, p); using (var pen = new Pen(Theme.Line)) g.DrawPath(pen, p); }
+                    using (var p = Theme.RoundRect(r, Dpi.F(5))) { using (var b = new SolidBrush(Theme.White)) g.FillPath(b, p); using (var pen = new Pen(Theme.Line)) g.DrawPath(pen, p); }
                     TextRenderer.DrawText(g, keys[i], f, new Rectangle(x, y, widths[i], h), Theme.InkSoft, flags | TextFormatFlags.HorizontalCenter);
                     x += widths[i] + gap;
                 }
@@ -327,6 +327,7 @@ namespace SnapLite
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
+            ThemeSwitch.Fit(this);      // before it is first seen, so a dark window never flashes light
             if (DesignPixels && !designScaled && Dpi.K > 1.01f)
             {
                 designScaled = true; var old = Size; AutoScaleMode = AutoScaleMode.None;

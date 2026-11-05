@@ -32,7 +32,7 @@ namespace SnapLite
         {
             this.doc = doc; this.changed = changed;
             Text = "Appearance"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false; StartPosition = FormStartPosition.CenterParent;
-            BackColor = Color.White; Font = Theme.Body(10f); Icon = AppIcon.Get(); ClientSize = Dpi.S(800, 610);
+            BackColor = Theme.White; Font = Theme.Body(10f); Icon = AppIcon.Get(); ClientSize = Dpi.S(800, 610);
             int m = Dpi.S(24), x2 = Dpi.S(420), w1 = Dpi.S(360), w2 = Dpi.S(356), sw = Dpi.S(64);
             Func<int, int, int, string, Label> head = delegate(int x, int y, int w, string s) { var l = new Label { Text = s, AutoSize = false, Location = new Point(x, y), Size = new Size(w, Dpi.S(24)), Font = Theme.Semi(10.5f), ForeColor = Theme.Ink }; Controls.Add(l); return l; };
             Func<int, int, string, Label> lab = delegate(int x, int y, string s) { var l = new Label { Text = s, AutoSize = false, Location = new Point(x, y + Dpi.S(4)), Size = new Size(Dpi.S(78), Dpi.S(22)), ForeColor = Theme.Slate, Font = Theme.Body(9.5f) }; Controls.Add(l); return l; };

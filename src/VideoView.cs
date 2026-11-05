@@ -36,6 +36,8 @@ namespace SnapLite
         public event Action FileChanged, HistoryChanged;
         public event Action<Bitmap, string> FrameToEditor;
         public event Action<bool> AnnotateChanged;      // the Shape button was pressed: the drawing tools switch on (or off)
+        public event Action EditRequested;              // Edit video: open it in the video editor (tracks, transitions, zooms, annotations)
+        readonly FlatButton editBtn;
         readonly Panel stage, bar; readonly PlayerCard card; readonly Scroller scroll; WM.MediaPlayer player; bool muted; readonly TrimTimeline timeline;
         Doc doc; DocCanvas canvas; Bitmap frame; WMI.RenderTargetBitmap rtb; WM.DrawingVisual dv; int pumpBurst; bool annotating, objMarkers; Obj selObj;      // the canvas the video is shown on, and the picture copied onto it
         public string LastMessage = "";
@@ -92,6 +94,9 @@ namespace SnapLite
             tips.SetToolTip(mute, "Sound on: click to mute"); tips.SetToolTip(prev, "Back one frame (Left arrow; Shift: one second)"); tips.SetToolTip(play, "Play or pause (Space)");
             tips.SetToolTip(next, "Forward one frame (Right arrow; Shift: one second)"); tips.SetToolTip(cutBtn, "Cut: put a green and a red marker next to the pointer, then drag them round the part (I and O set them at the pointer)");
             tips.SetToolTip(frameBtn, "Take this frame as a picture to edit");
+            editBtn = new FlatButton("Edit video", false) { Icon = Ic.EditBox, AccessibleName = "Edit video in the video editor" }; editBtn.Size = new Size(editBtn.GetPreferredSize(Size.Empty).Width, Dpi.S(36));
+            editBtn.Click += delegate { Focus(); if (Path != null && !busy && EditRequested != null) EditRequested(); };
+            tips.SetToolTip(editBtn, "Open this video in the video editor: tracks, transitions, zoom-and-pan, annotations, cursor effects and more");
             addTile = new AddTile { AccessibleName = "Add videos" }; addTile.Click += delegate { Focus(); AddVideos(); };
             tips.SetToolTip(addTile, "Join more videos to this one, from the XL-Capture library or from this computer");
             // what Cut offers: the part between the markers
@@ -103,7 +108,7 @@ namespace SnapLite
             tips.SetToolTip(btnCutOut, "Take the part between the markers out of the video (Delete)"); tips.SetToolTip(btnKeep, "Keep only the part between the markers");
             tips.SetToolTip(btnNew, "Save the part between the markers as a new video, and leave this one as it is"); tips.SetToolTip(btnCancel, "Put the markers away (Esc)");
             foreach (var b in new FlatButton[] { btnCutOut, btnKeep, btnNew, btnCancel }) b.Size = b.GetPreferredSize(Size.Empty);
-            card.Controls.AddRange(new Control[] { timeline, mute, prev, play, next, shapeBtn, cutBtn, frameBtn, addTile, cutInfo, btnCutOut, btnKeep, btnNew, btnCancel });
+            card.Controls.AddRange(new Control[] { timeline, mute, editBtn, prev, play, next, shapeBtn, cutBtn, frameBtn, addTile, cutInfo, btnCutOut, btnKeep, btnNew, btnCancel });
             bar.Controls.Add(card); bar.Resize += delegate { LayoutBar(); };
 
             Controls.Add(stage); Controls.Add(bar);
@@ -186,6 +191,7 @@ namespace SnapLite
             int cy = row + play.Height / 2, gap = Dpi.S(14);
             prev.Location = new Point(play.Left - gap - prev.Width, cy - prev.Height / 2); next.Location = new Point(play.Right + gap, cy - next.Height / 2);
             mute.Location = new Point(pad, cy - mute.Height / 2);
+            editBtn.Location = new Point(mute.Right + Dpi.S(14), cy - editBtn.Height / 2); editBtn.Visible = editBtn.Right < prev.Left - Dpi.S(8);
             frameBtn.Location = new Point(lw - pad - frameBtn.Width, cy - frameBtn.Height / 2); cutBtn.Location = new Point(frameBtn.Left - Dpi.S(12) - cutBtn.Width, cy - cutBtn.Height / 2);
             shapeBtn.Location = new Point(cutBtn.Left - Dpi.S(12) - shapeBtn.Width, cy - shapeBtn.Height / 2);
             addTile.SetBounds(lw, 1, addW - 1, card.Height - 2);      // inside the card's edge
@@ -723,7 +729,7 @@ namespace SnapLite
             var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
             Theme.Backdrop(g, Parent != null ? Parent.BackColor : Color.White, ClientRectangle);
             var r = new RectangleF(1, 1, Width - 3, Height - 3);
-            Color fill = !Enabled ? Color.White : Pressed ? Theme.AccentTint : down ? Theme.Press : hover ? Theme.Hover : Color.White;
+            Color fill = !Enabled ? Theme.White : Pressed ? Theme.AccentTint : down ? Theme.Press : hover ? Theme.Hover : Theme.White;
             Color line = !Enabled ? Theme.Rule : Pressed ? Theme.Accent : hover || down ? Theme.Mist : Theme.Line;
             Color ink = !Enabled ? Theme.Mist : Pressed ? Theme.AccentDark : Theme.Ink;
             using (var b = new SolidBrush(fill)) g.FillEllipse(b, r);
@@ -753,7 +759,7 @@ namespace SnapLite
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-            g.Clear(down ? Theme.Press : hover && Enabled ? Theme.AccentTint : Color.White);
+            g.Clear(down ? Theme.Press : hover && Enabled ? Theme.AccentTint : Theme.White);
             int tw = Dpi.S(96), th = Dpi.S(78), gap = Dpi.S(10), lh = Dpi.S(24), total = th + gap + lh, y0 = Math.Max(Dpi.S(8), (Height - total) / 2);
             var tile = new RectangleF((Width - tw) / 2f + 0.5f, y0, tw, th);
             using (var gp = Theme.RoundRect(tile, Dpi.F(10))) using (var b = new SolidBrush(Enabled ? (hover || down ? Theme.AccentDark : Theme.Accent) : Theme.Mist)) g.FillPath(b, gp);
@@ -777,7 +783,7 @@ namespace SnapLite
         public TrimTimeline()
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            BackColor = Color.White; AccessibleName = "Timeline"; AccessibleRole = AccessibleRole.Slider;
+            BackColor = Theme.White; AccessibleName = "Timeline"; AccessibleRole = AccessibleRole.Slider;
         }
         public bool HasSelection { get { return Duration > 0 && (In > 0.02 || Out < Duration - 0.02); } }
         public void Reset() { Duration = Position = In = Out = 0; Cutting = false; Invalidate(); }      // (the lines for earlier changes stay: they are the view's)

@@ -1,4 +1,4 @@
-﻿// The capture window (Snagit-style): tabs, options card, round Capture button, presets. Also tray, hotkeys, countdown.
+// The capture window (Snagit-style): tabs, options card, round Capture button, presets. Also tray, hotkeys, countdown.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -81,7 +81,7 @@ namespace SnapLite
     // white rounded card that hosts the tab's options
     class Card : Panel
     {
-        public Card() { BackColor = Color.White; DoubleBuffered = true; ResizeRedraw = true; }
+        public Card() { BackColor = Theme.White; DoubleBuffered = true; ResizeRedraw = true; }
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
@@ -126,8 +126,9 @@ namespace SnapLite
                 MI("Hide to tray", null, delegate { Hide(); }), MI("Exit XL-Capture", null, delegate { Quit(); })));
             menu.Items.Add(Menu("&Edit", MI("Reset this tab", null, delegate { ResetTab(); }), MI("Preferences and hotkeys...", null, delegate { OpenSettings(); })));
             var top = new ToolStripMenuItem("Keep on top") { CheckOnClick = true }; top.CheckedChanged += delegate { TopMost = top.Checked; };
-            menu.Items.Add(Menu("&View", top, MI("Presets", null, delegate { TogglePresets(); }), MI("Library", null, delegate { EditorForm.ShowLibrary(); })));
+            menu.Items.Add(Menu("&View", top, ThemeSwitch.MenuItem(), new ToolStripSeparator(), MI("Presets", null, delegate { TogglePresets(); }), MI("Library", null, delegate { EditorForm.ShowLibrary(); })));
             menu.Items.Add(Menu("&Help", MI("Keyboard shortcuts", null, delegate { ShowShortcuts(); }), MI("About XL-Capture", null, delegate { using (var a = new AboutForm()) a.ShowDialog(this); })));
+            menu.Items.Add(ThemeSwitch.StripButton(this, Dpi.S(20)));
             MainMenuStrip = menu;
 
             tabAio = new TabButton(Ic.AllInOne, "All-in-One") { Location = new Point(Dpi.S(6), Dpi.S(40)), Size = Dpi.S(104, 64) };
@@ -154,7 +155,7 @@ namespace SnapLite
             var openEd = new FlatButton("Open XL-Capture Editor", false) { Location = new Point(Dpi.S(668), Dpi.S(396)), Size = Dpi.S(208, 34), Icon = Ic.EditBox };
             openEd.Click += delegate { OpenEditor(); };
 
-            presetsPanel = new Panel { Location = new Point(Dpi.S(14), Dpi.S(BaseH)), Size = Dpi.S(862, PresetH - 14), BackColor = Color.White, Visible = false };
+            presetsPanel = new Panel { Location = new Point(Dpi.S(14), Dpi.S(BaseH)), Size = Dpi.S(862, PresetH - 14), BackColor = Theme.White, Visible = false };
             presetList = new PresetPanel { Dock = DockStyle.Fill, HotkeyOf = r => HotkeyText(r.Key) };
             presetList.HotkeyClicked += EditHotkey; presetList.GearClicked += PresetMenu;
             presetList.Activated += RunRow;
@@ -507,7 +508,13 @@ namespace SnapLite
 
         // ---------------------------------------------------------------- misc
         public void Quit() { quitting = true; foreach (var f in EditorForm.Open.ToList()) { if (!f.ConfirmClose()) { quitting = false; return; } } Close(); }
-        public void ShowHub() { Show(); if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal; Activate(); }
+        // in front of the editor too: Windows may refuse a plain Activate from another window, so the window is lifted above everything for a moment
+        public void ShowHub()
+        {
+            Show(); if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            bool keep = TopMost; TopMost = true; if (!keep) TopMost = false;
+            Native.SetForegroundWindow(Handle); Activate();
+        }
         public void HideForCapture() { if (Visible) Opacity = 0; }
         public void ShowAfterCapture() { Opacity = 1; }
         public void RefreshRecent() { if (EditorForm.Main != null && !EditorForm.Main.IsDisposed) EditorForm.Main.RefreshTray(); }
@@ -726,7 +733,7 @@ namespace SnapLite
 
             int y = 18;
             Controls.Add(new Label { Text = "Captures folder", Location = new Point(18, y + 4), AutoSize = true, ForeColor = Theme.Slate });
-            var folder = new TextBox { Text = Settings.Folder, Location = new Point(150, y), Width = 360, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White };
+            var folder = new TextBox { Text = Settings.Folder, Location = new Point(150, y), Width = 360, BorderStyle = BorderStyle.FixedSingle, BackColor = Theme.White };
             var browse = new FlatButton("Browse...", false) { Location = new Point(518, y - 3), Width = 100, Height = 28 };
             browse.Click += delegate { using (var d = new FolderBrowserDialog { SelectedPath = folder.Text }) if (d.ShowDialog(this) == DialogResult.OK) folder.Text = d.SelectedPath; };
             y += 44;
@@ -743,7 +750,7 @@ namespace SnapLite
                 var m = Modes.All[i];
                 int x = 18 + (i % 2) * 308, yy = y0 + (i / 2) * 34;
                 Controls.Add(new Label { Text = m.Name, Location = new Point(x, yy + 4), Size = new Size(130, 20), ForeColor = Theme.Slate });
-                var tb = new TextBox { Location = new Point(x + 130, yy), Width = 160, ReadOnly = true, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, Text = Settings.Hotkeys.ContainsKey(m.Key) ? Settings.Hotkeys[m.Key] : "", AccessibleName = m.Name + " hotkey" };
+                var tb = new TextBox { Location = new Point(x + 130, yy), Width = 160, ReadOnly = true, BorderStyle = BorderStyle.FixedSingle, BackColor = Theme.White, Text = Settings.Hotkeys.ContainsKey(m.Key) ? Settings.Hotkeys[m.Key] : "", AccessibleName = m.Name + " hotkey" };
                 tb.KeyDown += delegate(object s, KeyEventArgs e)
                 {
                     e.SuppressKeyPress = true; e.Handled = true;

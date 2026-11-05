@@ -27,7 +27,7 @@ namespace SnapLite
 
         public PresetPanel()
         {
-            DoubleBuffered = true; ResizeRedraw = true; BackColor = Color.White; TabStop = true; Cursor = Cursors.Default;
+            DoubleBuffered = true; ResizeRedraw = true; BackColor = Theme.White; TabStop = true; Cursor = Cursors.Default;
             AccessibleName = "Presets and hotkeys"; AccessibleRole = AccessibleRole.List;
         }
 
@@ -42,7 +42,7 @@ namespace SnapLite
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics; g.Clear(Color.White); g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            var g = e.Graphics; g.Clear(Theme.White); g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             var nowrap = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap, LineAlignment = StringAlignment.Center };
             int y = -scroll;
             for (int i = 0; i < Rows.Count; i++)
@@ -71,7 +71,7 @@ namespace SnapLite
                         var sz = g.MeasureString(hk, f); int w = Math.Min(hr.Width, (int)sz.Width + Dpi.S(20)); var cap = new Rectangle(hr.Right - w, hr.Y, w, hr.Height);
                         using (var path = Round(cap, Dpi.S(6)))
                         {
-                            using (var b = new SolidBrush(hHot ? Theme.CobaltTint : Color.White)) g.FillPath(b, path);
+                            using (var b = new SolidBrush(hHot ? Theme.CobaltTint : Theme.White)) g.FillPath(b, path);
                             using (var p = new Pen(hHot ? Theme.Cobalt : Theme.Rule)) g.DrawPath(p, path);
                         }
                         g.DrawString(hk, f, new SolidBrush(Theme.Ink), cap, new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap });
@@ -150,7 +150,7 @@ namespace SnapLite
             FormBorderStyle = FormBorderStyle.FixedDialog; StartPosition = FormStartPosition.CenterParent; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
             ClientSize = Dpi.S(440, 214);
             Controls.Add(new Label { Text = "Press the keys for “" + name + "”", Location = new Point(Dpi.S(18), Dpi.S(16)), Size = Dpi.S(404, 24), Font = Theme.BodyBold(11f) });
-            keys = new Label { Location = new Point(Dpi.S(18), Dpi.S(50)), Size = Dpi.S(404, 52), TextAlign = ContentAlignment.MiddleCenter, BackColor = Color.White, BorderStyle = BorderStyle.FixedSingle, Font = Theme.BodyBold(16f), AccessibleName = "New hotkey" };
+            keys = new Label { Location = new Point(Dpi.S(18), Dpi.S(50)), Size = Dpi.S(404, 52), TextAlign = ContentAlignment.MiddleCenter, BackColor = Theme.White, BorderStyle = BorderStyle.FixedSingle, Font = Theme.BodyBold(16f), AccessibleName = "New hotkey" };
             note = new Label { Location = new Point(Dpi.S(18), Dpi.S(108)), Size = Dpi.S(404, 40), ForeColor = Theme.Slate };
             save = new FlatButton("Save", true) { Location = new Point(Dpi.S(236), Dpi.S(162)), Size = Dpi.S(88, 36) };
             var remove = new FlatButton("Remove", false) { Location = new Point(Dpi.S(18), Dpi.S(162)), Size = Dpi.S(96, 36) };

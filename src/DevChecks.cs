@@ -661,6 +661,146 @@ namespace SnapLite
         // A real recording of a corner of the screen: the controls (the panel on another monitor, or the bar), Stop, and the video opening straight in the
         // editor (no pop-up), then Trim to selection, Undo, Redo and Cut selection on that file. args: --video-editor-test <log> <folder> <shots prefix>
         [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
+        // the video editor window (Camtasia-style): open a recording, add annotations, a zoom, a transition and effects, split, photograph each step,
+        // export an MP4 and read it back, and save and reload the project. args: video, output folder
+        public static int VideoStudioTest(string[] args)
+        {
+            string video = args[1], outDir = args[2], logPath = args.Length > 3 ? args[3] : null; Directory.CreateDirectory(outDir); int fails = 0;
+            if (Directory.Exists(video)) video = new DirectoryInfo(video).GetFiles("*.mp4", SearchOption.AllDirectories).OrderByDescending(x => x.LastWriteTime).Select(x => x.FullName).FirstOrDefault();      // a folder: its newest recording
+            var log = new System.Text.StringBuilder();
+            Action<bool, string> check = delegate(bool good, string what) { string line = (good ? "PASS " : "FAIL ") + what; Console.WriteLine(line); log.AppendLine(line); if (logPath != null) File.WriteAllText(logPath, log.ToString()); if (!good) fails++; };
+            if (video == null) { check(false, "a recording to edit"); return 1; }
+            Action<int> pump = delegate(int ms) { var sw = System.Diagnostics.Stopwatch.StartNew(); while (sw.ElapsedMilliseconds < ms) { Application.DoEvents(); System.Threading.Thread.Sleep(15); } };
+            var f = VideoEditorForm.OpenVideo(video); f.StartPosition = FormStartPosition.Manual; f.Location = new Point(20, 20); pump(300);
+            var m = MediaStore.Get(video);
+            for (int i = 0; i < 1200 && !(m.FramesDone && m.SoundDone); i++) pump(50);
+            check(m.FramesDone && m.Frames.Count > 0, "the preview copy was made (" + m.Frames.Count + " pictures)");
+            check(!m.HasAudio || m.Sound != null, "the sound was read");
+            var p = f.ProjectForTest; var clip = p.Tracks[0].Clips[0];
+            check(Math.Abs(clip.Length - m.Duration) < 0.2, "the video is on the timeline at its full length");
+            f.SeekForTest(Math.Min(2.0, clip.Length / 3)); pump(600);
+            using (var b = Shot(f)) b.Save(Path.Combine(outDir, "vs-1-open.png"), ImageFormat.Png);
+            // annotations, a zoom, transitions and effects
+            double t1 = Math.Min(1.0, clip.Length / 4);
+            f.Apply("anno:" + VKind.Callout, -1, t1, null); f.Apply("anno:" + VKind.Arrow, -1, t1, null); f.Apply("anno:" + VKind.Blur, -1, t1, null);
+            check(p.AllClips.Count() == 4 && p.Tracks.Count >= 2, "annotations went on tracks above the video (" + p.Tracks.Count + " tracks)");
+            // the custom annotations (as in the Video editor artifact): a dotted box that draws itself, a callout that slides in and types itself
+            f.Apply("anno:" + VKind.Box, -1, t1, null); f.Apply("anno:" + VKind.SlideCallout, -1, t1, null);
+            var bx = p.AllClips.First(c => c.Kind == VKind.Box); var sc = p.AllClips.First(c => c.Kind == VKind.SlideCallout);
+            check(bx.TransIn == "" && sc.TransIn == "" && Math.Abs(sc.Length - VRender.CalloutLength(p, sc)) < 0.01, "Box and Slide-in callout added with their own animations");
+            Func<double, Bitmap> annoAt = delegate(double t) { var b = new Bitmap(p.Width / 2, p.Height / 2); var keep = p.Tracks.Select(tr => tr.Hidden).ToList(); foreach (var tr in p.Tracks) tr.Hidden = !tr.Clips.Contains(bx) && !tr.Clips.Contains(sc); VRender.Render(b, p, t, (c, s) => null, false); for (int i = 0; i < p.Tracks.Count; i++) p.Tracks[i].Hidden = keep[i]; return b; };
+            Func<Bitmap, Func<Color, bool>, Rectangle, int> count = delegate(Bitmap b, Func<Color, bool> want, Rectangle r) { int n = 0; for (int y = r.Top; y < r.Bottom; y += 2) for (int x = r.Left; x < r.Right; x += 2) if (want(b.GetPixel(x, y))) n++; return n; };
+            Func<Color, bool> isBox = c => c.R > 180 && c.G < 120 && c.B < 100, isFill = c => c.R + c.G + c.B > 150;      // the panel or its text: anything not the black ground
+            var br = VRender.BoxOf(p, bx); var boxR = Rectangle.Round(new RectangleF(br.X / 2 - 8, br.Y / 2 - 8, br.Width / 2 + 16, br.Height / 2 + 16));
+            var cr = VRender.BoxOf(p, sc); var coR = Rectangle.Round(new RectangleF(cr.X / 2, cr.Y / 2, cr.Width / 2 - 1, cr.Height / 2));
+            int[] boxPx = new int[3], coPx = new int[3]; double[] at = { t1 + 0.1, t1 + 0.6, t1 + 1.8 };
+            for (int i = 0; i < 3; i++) using (var b = annoAt(at[i])) { boxPx[i] = count(b, isBox, boxR); coPx[i] = count(b, isFill, coR); b.Save(Path.Combine(outDir, "vs-anno-" + i + ".png"), ImageFormat.Png); }
+            check(boxPx[0] < boxPx[1] && boxPx[1] < boxPx[2], "the box draws itself in (" + string.Join(", ", boxPx) + " dots)");
+            check(coPx[0] < coPx[1] && Math.Abs(coPx[1] - coPx[2]) < coPx[2] / 10, "the callout slides in from the right (" + string.Join(", ", coPx) + ")");
+            using (var b = annoAt(sc.End - 0.05)) check(count(b, isFill, coR) < coPx[2] / 3, "the callout slides out at its end");
+            check(bx.DrawTime == 1.0, "a new box draws itself in over 1 second");
+            // after it is drawn its dots keep moving: two moments a little apart differ; with Spin 0 they do not
+            Func<double, string> boxDots = delegate(double t) { using (var b = annoAt(t)) { var sb = new System.Text.StringBuilder(); for (int y = boxR.Top; y < boxR.Bottom; y += 1) for (int x = boxR.Left; x < boxR.Right; x += 1) if (isBox(b.GetPixel(x, y))) sb.Append(x).Append(',').Append(y).Append(';'); return sb.ToString(); } };
+            double after = bx.Start + bx.DrawTime + 0.4; string d1 = boxDots(after), d2 = boxDots(after + 0.15); bx.Spin = 0; string d3 = boxDots(after), d4 = boxDots(after + 0.15); bx.Spin = 3;
+            check(d1.Length > 0 && d1 != d2 && d3 == d4, "once drawn, the box's dots keep moving round it (and stay still at speed 0)");
+            using (var b = annoAt(after)) b.Save(Path.Combine(outDir, "vs-8-box-moving-a.png"), ImageFormat.Png); using (var b = annoAt(after + 0.15)) b.Save(Path.Combine(outDir, "vs-8-box-moving-b.png"), ImageFormat.Png);
+            // drawing on the canvas: a box by dragging, a callout by clicking, an annotation dropped from the panel
+            var cvs = f.CanvasForTest; int before = p.AllClips.Count(); double tNow = Math.Min(2.0, clip.Length / 3); f.SeekForTest(tNow); pump(200);
+            f.CanvasToolForTest(VKind.Box); var pa = cvs.ScreenOf(new PointF(300, 200)); var pb = cvs.ScreenOf(new PointF(700, 450));
+            cvs.SimDown(pa); cvs.SimMove(new Point((pa.X + pb.X) / 2, (pa.Y + pb.Y) / 2)); cvs.SimMove(pb); cvs.SimUp(pb); pump(200);
+            var drawn = p.AllClips.LastOrDefault(c => c.Kind == VKind.Box && Math.Abs(c.Start - tNow) < 0.01);
+            check(drawn != null && Math.Abs(drawn.W - 400) < 8 && Math.Abs(drawn.H - 250) < 8 && Math.Abs(drawn.X - (500 - p.Width / 2.0)) < 8, "a box drawn on the canvas lands where it was drawn, at the playhead" + (drawn == null ? "" : " (" + drawn.W.ToString("0") + " x " + drawn.H.ToString("0") + ")"));
+            f.CanvasToolForTest(VKind.SlideCallout); var pc = cvs.ScreenOf(new PointF(900, 800)); cvs.SimDown(pc); cvs.SimUp(pc); pump(200);
+            var placed = p.AllClips.LastOrDefault(c => c.Kind == VKind.SlideCallout && Math.Abs(c.Start - tNow) < 0.01);
+            check(placed != null && Math.Abs(placed.Y - (800 - p.Height / 2.0)) < 8, "a callout placed by clicking on the canvas sits at that height");
+            // typing it on the canvas, with a heading and a bold word in the body
+            pump(300); var ed = cvs.EditorForTest; check(ed != null && placed != null && ed.Clip == placed, "placing a callout opens it for typing on the canvas");
+            if (ed != null && placed != null)
+            {
+                var rb = ed.BoxForTest; int bi = rb.Text.IndexOf("text"); rb.Select(bi, 4); ed.BoldForTest(); rb.Select(rb.TextLength, 0); rb.SelectedText = " and more"; pump(300);
+                using (var b = Shot(f)) b.Save(Path.Combine(outDir, "vs-6-typing.png"), ImageFormat.Png);
+                cvs.EndEdit(true); pump(200);
+                check(placed.Runs != null && placed.Runs.Count >= 3 && placed.Runs[0].Bold && placed.Runs[0].Scale > 1.2 && placed.Runs.Any(r => r.Text == "text" && r.Bold && r.Scale == 1) && placed.Text.EndsWith("and more"),
+                    "typing on the canvas keeps the bold heading, a bold word in the body and the new text (" + (placed.Runs == null ? "no runs" : string.Join(" | ", placed.Runs.Select(r => r.Text.Replace("\n", "/") + (r.Bold ? " [b " : " [") + r.Scale + "]"))) + ")");
+                var Lr = VRender.CalloutLayout(p, placed); check(Lr.Lines.Count >= 2 && Lr.Lines[0].H > Lr.Lines[1].H, "the heading line is taller than the body");
+                using (var b = new Bitmap(p.Width / 2, p.Height / 2)) { var keep = p.Tracks.Select(tr => tr.Hidden).ToList(); foreach (var tr in p.Tracks) tr.Hidden = !tr.Clips.Contains(placed); VRender.Render(b, p, placed.End - 1, (c, s) => null, false); for (int i = 0; i < p.Tracks.Count; i++) p.Tracks[i].Hidden = keep[i]; b.Save(Path.Combine(outDir, "vs-7-rich-callout.png"), ImageFormat.Png); }
+                placed.CoW = 700; placed.CoH = 300; var L2 = VRender.CalloutLayout(p, placed); var bo = VRender.BoxOf(p, placed);
+                check(Math.Abs(L2.W - 700) < 1 && Math.Abs(L2.H - 300) < 1 && Math.Abs(bo.Right - p.Width) < 1, "a callout sized by hand to 700 x 300 is that size, still on the right edge");
+                placed.CoW = placed.CoH = 0;
+            }
+            using (var b = Shot(f)) b.Save(Path.Combine(outDir, "vs-5-canvas-tools.png"), ImageFormat.Png);
+            // holding the first and last frames (what Alt+drag on a clip's edge sets)
+            var h = clip.Copy(); h.In = 1; h.Speed = 1; h.HoldStart = 1; h.HoldEnd = 2; h.Length = 1 + 3 + 2;
+            check(h.SrcAt(0.5) == 1 && Math.Abs(h.SrcAt(2.5) - 2.5) < 1e-9 && Math.Abs(h.SrcAt(5) - 4) < 1e-9 && !h.Moving(0.5) && h.Moving(2) && !h.Moving(5), "a held frame shows the first or last frame and is silent");
+            var hA = h.Copy(); var hB = hA.SplitOff(0.5); var hC = h.Copy(); var hD = hC.SplitOff(5);
+            check(hA.HoldStart == 0.5 && hB.HoldStart == 0.5 && hB.In == 1 && Math.Abs(hB.PlayLen - 3) < 1e-9 && Math.Abs(hC.HoldEnd - 1) < 1e-9 && Math.Abs(hD.HoldEnd - 1) < 1e-9 && Math.Abs(hD.In - 4) < 1e-9 && hD.PlayLen == 0, "splitting inside a hold keeps the right frames on both sides");
+            // remove what was added just for these checks, so the steps below see the project they expect
+            foreach (var tr in p.Tracks) tr.Clips.RemoveAll(c => c == drawn || c == placed); p.Tracks.RemoveAll(tr => tr.Clips.Count == 0);
+            f.SelectForTest(clip, null); f.Apply("trans:fade", -1, 0, null); check(clip.TransIn == "fade" && clip.TransOut == "fade", "a fade on both ends of the video");
+            f.SelectForTest(clip, null); f.Apply("fx:shadow", -1, 0, null); f.Apply("fx:corners", -1, 0, null); clip.Scale = 0.86; check(clip.Shadow && clip.Corners > 0, "drop shadow and rounded corners");
+            f.SelectForTest(clip, null); f.Apply("zoom:2", -1, Math.Min(2.5, clip.Length / 2), null); check(clip.Zooms.Count == 1, "a zoom-n-pan on the video");
+            f.SeekForTest(Math.Min(3.5, clip.Length * 0.6)); f.SelectForTest(p.AllClips.First(c => c.Kind == VKind.Callout), null); f.ToolForTest("annotations"); pump(900);
+            { f.WindowState = FormWindowState.Maximized; pump(600); string tm = f.TimingForTest(); f.WindowState = FormWindowState.Normal; pump(400); Console.WriteLine("TIME " + tm); log.AppendLine("TIME " + tm); }
+            using (var b = Shot(f)) b.Save(Path.Combine(outDir, "vs-2-edited.png"), ImageFormat.Png);
+            f.SelectForTest(clip, clip.Zooms[0]); f.ToolForTest("animations"); pump(700);
+            using (var b = Shot(f)) b.Save(Path.Combine(outDir, "vs-3-zoom.png"), ImageFormat.Png);
+            // split the video at the playhead
+            f.SelectForTest(clip, null); double cut = clip.Length * 0.75; f.SeekForTest(cut); f.SplitForTest();
+            check(p.Tracks[0].Clips.Count == 2 && Math.Abs(p.Tracks[0].Clips[1].In - cut) < 0.05, "split into two parts, the second starting where the first ends");
+            p.Tracks[0].Clips[1].HoldEnd = 1.2; p.Tracks[0].Clips[1].Length += 1.2;      // a held last frame, to see how it shows
+            f.ToolForTest("visual"); f.SelectForTest(p.Tracks[0].Clips[1], null); pump(700);
+            using (var b = Shot(f)) b.Save(Path.Combine(outDir, "vs-4-split.png"), ImageFormat.Png);
+            f.UndoForTest(); check(f.ProjectForTest.Tracks[0].Clips.Count == 1, "undo puts the split back"); p = f.ProjectForTest;
+            // export
+            string mp4 = Path.Combine(outDir, "vs-export.mp4"); var sw2 = System.Diagnostics.Stopwatch.StartNew(); bool ok = false; string err = "";
+            try { ok = VExport.Run(VProject.FromJson(p.ToJson()), mp4, null, () => false); } catch (Exception ex) { err = ex.Message; }
+            check(ok && File.Exists(mp4), "exported an MP4 in " + sw2.Elapsed.TotalSeconds.ToString("0.0") + " s " + err);
+            if (ok)
+            {
+                var info = MediaInfo.Read(mp4);
+                check(Math.Abs(info.Duration - p.Duration) < 0.3, "the MP4 is as long as the timeline (" + info.Duration.ToString("0.00") + " s, timeline " + p.Duration.ToString("0.00") + " s)");
+                check(info.Width == p.Width && info.Height == p.Height, "the MP4 is the project's size (" + info.Width + " x " + info.Height + ")");
+                check(info.HasAudio == m.HasAudio, "the MP4 has sound when the recording has");
+                using (var r = new VideoReader(mp4)) { r.Seek(Math.Min(3.5, p.Duration * 0.6)); var b = r.Next(); if (b != null) { b.Save(Path.Combine(outDir, "vs-export-frame.png"), ImageFormat.Png); b.Dispose(); } check(b != null, "a picture read back from the MP4"); }
+            }
+            // save and reload the project
+            string proj = Path.Combine(outDir, "vs-project" + VProject.Ext); p.Save(proj); var back = VProject.Load(proj);
+            check(back.AllClips.Count() == p.AllClips.Count() && back.AllClips.Any(c => c.Zooms.Count == 1), "the project saves and opens again with its clips and zoom");
+            f.CleanForTest(); f.Close(); pump(200);
+            log.AppendLine(fails == 0 ? "ALL PASSED" : fails + " FAILED"); if (logPath != null) File.WriteAllText(logPath, log.ToString());
+            Console.WriteLine(fails == 0 ? "ALL PASSED" : fails + " FAILED");
+            return fails == 0 ? 0 : 1;
+        }
+
+        // light and dark: the three main windows photographed in each, switched live, a window opened in dark, and back to light. args: video, picture, output folder
+        public static int ThemeShot(string[] args)
+        {
+            string video = args[1], picture = args[2], outDir = args[3]; Directory.CreateDirectory(outDir); int fails = 0;
+            Action<bool, string> check = delegate(bool good, string what) { Console.WriteLine((good ? "PASS " : "FAIL ") + what); if (!good) fails++; };
+            Action<int> pump = delegate(int ms) { var sw = System.Diagnostics.Stopwatch.StartNew(); while (sw.ElapsedMilliseconds < ms) { Application.DoEvents(); System.Threading.Thread.Sleep(15); } };
+            ThemeSwitch.Set(false); var lightPaper = Theme.Paper;
+            Hub hub = null; Native.WithDpi(false, delegate { hub = new Hub(); var h = hub.Handle; hub.StartPosition = FormStartPosition.Manual; hub.Location = new Point(30, 30); hub.Show(); });
+            var ed = EditorForm.Show(EditorForm.LoadAny(picture)); ed.StartPosition = FormStartPosition.Manual; ed.WindowState = FormWindowState.Normal; ed.Location = new Point(60, 60);
+            var ve = VideoEditorForm.OpenVideo(video); ve.StartPosition = FormStartPosition.Manual; ve.Location = new Point(90, 90);
+            var m = MediaStore.Get(video); for (int i = 0; i < 600 && !m.FramesDone; i++) pump(50); pump(800);
+            Action<string> shoot = delegate(string tag) { foreach (var kv in new[] { new KeyValuePair<string, Form>("capture", hub), new KeyValuePair<string, Form>("editor", ed), new KeyValuePair<string, Form>("video-editor", ve) }) using (var b = Shot(kv.Value)) b.Save(Path.Combine(outDir, "theme-" + tag + "-" + kv.Key + ".png"), ImageFormat.Png); };
+            shoot("light");
+            ThemeSwitch.Set(true); pump(900);
+            check(Theme.Dark && hub.BackColor == Theme.Paper && ve.BackColor == Theme.Paper && ed.BackColor == Theme.Paper, "switching to dark re-colours every open window");
+            shoot("dark");
+            var ve2 = VideoEditorForm.OpenVideo(video); ve2.StartPosition = FormStartPosition.Manual; ve2.Location = new Point(140, 120); pump(1200);
+            check(ve2.BackColor == Theme.Paper, "a window opened in dark is dark");
+            using (var b = Shot(ve2)) b.Save(Path.Combine(outDir, "theme-dark-new-video-editor.png"), ImageFormat.Png);
+            ve2.CleanForTest(); ve2.Close(); pump(200);
+            ThemeSwitch.Set(false); pump(600);
+            check(!Theme.Dark && hub.BackColor == lightPaper && ve.BackColor == lightPaper && ed.BackColor == lightPaper, "switching back to light restores the light colours");
+            check(Settings.DarkMode == false, "the choice is remembered in the settings");
+            shoot("light-again");
+            ve.CleanForTest(); ve.Close(); foreach (var d in EditorForm.Open.ToList()) { if (d.Doc != null) d.Doc.Dirty = false; }
+            Console.WriteLine(fails == 0 ? "ALL PASSED" : fails + " FAILED");
+            return fails == 0 ? 0 : 1;
+        }
+
         public static int VideoEditorTest(string[] args)
         {
             var log = new System.Text.StringBuilder(); bool ok = true; string dir = args[2], prefix = args.Length > 3 ? args[3] : Path.Combine(dir, "video");
@@ -702,6 +842,7 @@ namespace SnapLite
                 Func<VideoView> view = () => EditorForm.Main == null ? null : (VideoView)vf.GetValue(EditorForm.Main);
                 bool opened = waitFor(() => view() != null && view().IsOpen && view().Length > 0, 60000);
                 check("the video opened straight in the editor", opened && (bool)mf.GetValue(EditorForm.Main));
+                check("the cursor's path was saved beside the recording", opened && File.Exists(CursorTrack.FileFor(view().Path)) && CursorTrack.Load(view().Path) != null);
                 check("no pop-up was shown", !Application.OpenForms.Cast<Form>().Any(f => f.Visible && f.Text == "Recording saved"));
                 if (!opened) throw new Exception("no video in the editor");
                 var v = view(); string file = v.Path; double full = v.Length; v.Message += delegate(string m) { if (!m.Contains("%")) log.AppendLine("  said: " + m); }; log.AppendLine("file " + Path.GetFileName(file) + " length " + full.ToString("0.00"));

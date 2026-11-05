@@ -32,7 +32,7 @@ namespace SnapLite
         int hover = -1;
         public ActivityList()
         {
-            DrawMode = DrawMode.OwnerDrawFixed; ItemHeight = Dpi.S(68); BorderStyle = BorderStyle.None; BackColor = Color.White; IntegralHeight = false; DoubleBuffered = true; AccessibleName = "Activities";
+            DrawMode = DrawMode.OwnerDrawFixed; ItemHeight = Dpi.S(68); BorderStyle = BorderStyle.None; BackColor = Theme.White; IntegralHeight = false; DoubleBuffered = true; AccessibleName = "Activities";
         }
         protected override void OnMouseMove(MouseEventArgs e) { int i = IndexFromPoint(e.Location); if (i != hover) { hover = i; Invalidate(); } base.OnMouseMove(e); }
         protected override void OnMouseLeave(EventArgs e) { hover = -1; Invalidate(); base.OnMouseLeave(e); }
@@ -40,7 +40,7 @@ namespace SnapLite
         {
             var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; var b = e.Bounds;
             bool sel = (e.State & DrawItemState.Selected) != 0;
-            Theme.Backdrop(g, sel ? Theme.AccentTint : e.Index == hover ? Theme.Sheet : Color.White, b);
+            Theme.Backdrop(g, sel ? Theme.AccentTint : e.Index == hover ? Theme.Sheet : Theme.White, b);
             if (e.Index < 0 || e.Index >= Items.Count) return;
             using (var p = new Pen(Theme.Rule)) g.DrawLine(p, b.X + Dpi.S(20), b.Bottom - 1, b.Right - Dpi.S(20), b.Bottom - 1);
             var a = (ProcActivity)Items[e.Index];
@@ -65,12 +65,12 @@ namespace SnapLite
         public ProcedurePickForm(string file, string code)
         {
             Text = "Follow a procedure"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false; Icon = AppIcon.Get();
-            StartPosition = FormStartPosition.CenterParent; BackColor = Color.White; Font = Theme.Body(9.5f); ClientSize = Dpi.S(720, 530);
+            StartPosition = FormStartPosition.CenterParent; BackColor = Theme.White; Font = Theme.Body(9.5f); ClientSize = Dpi.S(720, 530);
             var head = new Label { AutoSize = false, Location = new Point(Dpi.S(24), Dpi.S(20)), Size = Dpi.S(672, 32), Font = Theme.Semi(15f), ForeColor = Theme.Ink, Text = "Which activity are you recording?" };
             var sub = new Label { AutoSize = false, Location = new Point(Dpi.S(24), Dpi.S(56)), Size = Dpi.S(672, 44), ForeColor = Theme.Slate, Text = "Choose the Process Manager export, then the activity. While you record, a small bar shows the action to do next, and each click is tagged with it. The editor then groups your steps by task and uses the action texts." };
             choose = new FlatButton("Choose the procedure file...", false) { Location = new Point(Dpi.S(24), Dpi.S(108)), Size = Dpi.S(230, 38), Icon = Ic.Open };
             fileLabel = new Label { AutoSize = false, Location = new Point(Dpi.S(268), Dpi.S(115)), Size = Dpi.S(428, 24), ForeColor = Theme.Slate, AutoEllipsis = true, Text = "An Excel or CSV export from Process Manager" };
-            var holder = new Panel { Location = new Point(Dpi.S(24), Dpi.S(156)), Size = Dpi.S(672, 280), BackColor = Color.White, Padding = new Padding(1) };
+            var holder = new Panel { Location = new Point(Dpi.S(24), Dpi.S(156)), Size = Dpi.S(672, 280), BackColor = Theme.White, Padding = new Padding(1) };
             holder.Paint += delegate(object s, PaintEventArgs e) { using (var p = new Pen(Theme.Rule)) e.Graphics.DrawRectangle(p, 0, 0, holder.Width - 1, holder.Height - 1); };
             list = new ActivityList { Dock = DockStyle.Fill }; holder.Controls.Add(list);
             none = new FlatButton("Record without a procedure", false) { Location = new Point(Dpi.S(24), Dpi.S(466)), Size = Dpi.S(220, 38) };

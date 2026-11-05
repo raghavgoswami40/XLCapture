@@ -125,7 +125,7 @@ namespace SnapLite
         {
             start = Color.FromArgb(255, initial); current = start;
             Text = title; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false; StartPosition = FormStartPosition.CenterParent;
-            BackColor = Color.White; Font = Theme.Body(10f); Icon = AppIcon.Get(); ClientSize = Dpi.S(336, 456); KeyPreview = true;
+            BackColor = Theme.White; Font = Theme.Body(10f); Icon = AppIcon.Get(); ClientSize = Dpi.S(336, 456); KeyPreview = true;
             int m = Dpi.S(20), w = Dpi.S(336) - 2 * m;
             sv.Location = new Point(m - Dpi.S(8), m - Dpi.S(8)); sv.Size = new Size(w + Dpi.S(16), Dpi.S(216));
             drop = new FlatButton("", false) { Icon = Ic.Dropper, Size = Dpi.S(40, 40), Location = new Point(m, Dpi.S(236)), AccessibleName = "Pick a colour from the screen" };

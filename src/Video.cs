@@ -599,6 +599,7 @@ namespace SnapLite
         static Thread worker; static volatile bool stopFlag; static Rectangle area; static bool gif; static Mic mic; static SystemAudio sys; static Camera cam; static string tmpSys; public static string Warning = "";
         static FrameForm frame; static RecBar bar; static VideoPanel panel; static Stopwatch clock = new Stopwatch(); static TimeSpan pausedTotal; static DateTime pauseStart;
         static string name, dir, tmpAvi, tmpWav; static AviWriter avi; static List<byte[]> gifFrames; static int gw, gh;
+        static StringBuilder cursorLog; static int lastPresses;
         public static TimeSpan Elapsed { get { return clock.Elapsed - pausedTotal - (Paused ? DateTime.Now - pauseStart : TimeSpan.Zero); } }
         public static string Clock(TimeSpan t) { return t.TotalHours >= 1 ? ((int)t.TotalHours) + ":" + t.Minutes.ToString("00") + ":" + t.Seconds.ToString("00") : ((int)t.TotalMinutes).ToString("00") + ":" + t.Seconds.ToString("00"); }
         public static bool HasMic { get { return mic != null; } }
@@ -634,7 +635,7 @@ namespace SnapLite
                 if (Settings.VidSysAudio) { var s = new SystemAudio(); if (s.Start(tmpSys)) sys = s; else Warning = "System audio could not start. "; }
                 cam = null; if (Settings.VidCamera) { var c = new Camera(); if (c.Start()) cam = c; else Warning += c.Error; }
             }
-            CursorFx.Start();
+            CursorFx.Start(); cursorLog = gif ? null : new StringBuilder(); lastPresses = CursorFx.Presses;
             frame = new FrameForm(area); frame.Show();
             // the controls go on another monitor when there is one (never one being recorded), like a session's recording panel; otherwise a small bar beside the area
             Screen other = Screen.AllScreens.Where(sc => !sc.Bounds.IntersectsWith(Rectangle.Inflate(area, -2, -2))).FirstOrDefault();
@@ -653,6 +654,14 @@ namespace SnapLite
                 if (Paused) { Thread.Sleep(30); tick = (long)(Elapsed.TotalSeconds * fps); continue; }
                 long want = (long)(Elapsed.TotalSeconds * fps);
                 if (want < tick) { Thread.Sleep(4); continue; }
+                var log = cursorLog;
+                if (log != null)
+                {
+                    // where the pointer is in this frame, and whether a button went down since the last one: "seconds x y clicked"
+                    var cp = Native.CursorPos; int pr = CursorFx.Presses;
+                    log.Append((tick / (double)fps).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)).Append(' ').Append(cp.X - area.X).Append(' ').Append(cp.Y - area.Y).Append(' ').Append(pr != lastPresses ? '1' : '0').Append('\n');
+                    lastPresses = pr;
+                }
                 using (var bmp = Native.Grab(area, Settings.VidCursor))
                 {
                     if (Settings.VidCursor) CursorFx.Draw(bmp, area);
@@ -773,6 +782,9 @@ namespace SnapLite
                     Post(delegate { Hub.Toast("Saved as AVI", "MP4 encoding failed: " + err + " The AVI plays in most players."); });
                 }
                 try { File.Delete(tmpAvi); File.Delete(tmpWav); File.Delete(tmpSys); if (mix != null) File.Delete(mix); } catch { }
+                // the cursor's path beside the video, for the video editor's cursor effects
+                try { if (cursorLog != null && cursorLog.Length > 0) File.WriteAllText(CursorTrack.FileFor(final), cursorLog.ToString()); } catch { }
+                cursorLog = null;
             }
             LibraryStore.Touch(final);
             string saved = final;

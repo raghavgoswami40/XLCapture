@@ -27,8 +27,31 @@ stays as the logo and is not used as interface colour.
 | Window ground | Paper | #F3F4F2 |
 | Panels | Sheet | #FAFAF9 |
 | Quiet control under the pointer / pressed | Hover / Press | #ECEEEB / #E2E5E1 |
+| Video editor: the dark stage round the video | Stage | #34383C |
+| Video editor timeline: video / annotation / sound / picture clips (fill, edge) | ClipVideo, ClipNote, ClipSound, ClipPicture (+Edge) | #DCEFEA #0B7A6A · #F5ECDA #A8761E · #E2EFDF #3D7F34 · #E4E9F2 #4E668E |
 
 All tokens are in `src\Theme.cs`; nothing else hard-codes interface colours.
+
+### Dark mode
+One choice for the whole app, from the sun/moon button in each window's top bar or View > Dark mode; it is
+remembered. Dark is the same calm workbench at night: a near-black ground with a slight green-grey cast,
+panels a step lighter, inputs and cards a step lighter again. The teal deepens on filled buttons so white
+text stays at 4.9:1, and lifts where it is text or a line on the dark (`AccentDark`, 4.9:1). Red, green and
+amber are lifted to read on dark. Title bars and scroll bars use Windows' dark look. Things drawn over a
+screenshot (the capture overlay's hints, size labels) stay dark Charcoal in both themes.
+
+| Token | Dark | | Token | Dark |
+|---|---|---|---|---|
+| Ink | #E6E8EA | | Accent | #0E8070 |
+| InkSoft | #C2C7CC | | AccentDark | #16A08B |
+| Slate | #9AA2A9 | | AccentDeep | #0A6C5E |
+| Mist | #6E767D | | AccentTint | #17322E |
+| Rule | #31363A | | AccentSoft | #1F4A43 |
+| Line | #4A5157 | | Mark | #EE5151 |
+| Paper | #16181A | | Ok | #3DBA7C |
+| Sheet | #1E2124 | | Warn | #E2A33A |
+| White (cards, inputs) | #25292C | | Stage | #0F1112 |
+| Hover / Press | #2A2E32 / #33383D | | | |
 
 ## Type
 Segoe UI everywhere (the platform face of a native Windows tool). Segoe UI Semibold for headings,

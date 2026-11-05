@@ -135,7 +135,7 @@ namespace SnapLite
         {
             using (var f = Dialogs.Base("Text found in the picture", 560, 420))
             {
-                var tb = new TextBox { Multiline = true, ReadOnly = false, ScrollBars = ScrollBars.Vertical, Text = text.Replace("\r\n", "\n").Replace("\n", "\r\n"), Location = new Point(Dpi.S(14), Dpi.S(14)), Size = Dpi.S(532, 338), Font = Theme.Body(10.5f), BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White };
+                var tb = new TextBox { Multiline = true, ReadOnly = false, ScrollBars = ScrollBars.Vertical, Text = text.Replace("\r\n", "\n").Replace("\n", "\r\n"), Location = new Point(Dpi.S(14), Dpi.S(14)), Size = Dpi.S(532, 338), Font = Theme.Body(10.5f), BorderStyle = BorderStyle.FixedSingle, BackColor = Theme.White };
                 var copy = new FlatButton("Copy again", true) { Location = new Point(Dpi.S(346), Dpi.S(366)), Size = Dpi.S(110, 38) };
                 var close = new FlatButton("Close", false) { DialogResult = DialogResult.Cancel, Location = new Point(Dpi.S(464), Dpi.S(366)), Size = Dpi.S(84, 38) };
                 copy.Click += delegate { Clipboard.SetText(tb.SelectionLength > 0 ? tb.SelectedText : tb.Text); };

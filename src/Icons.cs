@@ -1,4 +1,4 @@
-﻿// One vector icon set, drawn in code: 24-unit grid, single stroke weight, round caps.
+// One vector icon set, drawn in code: 24-unit grid, single stroke weight, round caps.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -13,12 +13,15 @@ namespace SnapLite
         Settings, Trash, Record, Image, Effects, Ocr, Check, Close, Plus, Folder, Print, Stop, Pause, Clock, Star,
         Heart, Question, Exclaim, Info, Warning, Bug, Flag, Pin, Bulb, Cursor, Eraser, Wand, Lasso, Order, Layers,
         Camera, Video, Gear, Reset, EditBox, Chevron, Mic, Speaker, Webcam, Draw, AllInOne, Tag, Recent, Create, Dropper, Grid, Session, Bot, Prev,
-        Play, Next, SkipStart, SkipEnd, Mute, AddVideo
+        Play, Next, SkipStart, SkipEnd, Mute, AddVideo, Eye, EyeOff, Lock, Unlock, Sun, Moon
     }
 
     static class Icons
     {
         static readonly Dictionary<string, Bitmap> cache = new Dictionary<string, Bitmap>();
+        static readonly Dictionary<Bitmap, KeyValuePair<Ic, int>> drawn = new Dictionary<Bitmap, KeyValuePair<Ic, int>>();
+        // which icon and size an image from Get is (for redrawing it in another colour)
+        public static bool What(Image img, out Ic k, out int size) { KeyValuePair<Ic, int> v; var b = img as Bitmap; if (b != null && drawn.TryGetValue(b, out v)) { k = v.Key; size = v.Value; return true; } k = Ic.Select; size = 0; return false; }
 
         public static Bitmap Get(Ic k, int size, Color c)
         {
@@ -31,7 +34,7 @@ namespace SnapLite
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 Draw(g, k, new RectangleF(0, 0, size, size), c);
             }
-            cache[key] = b;
+            cache[key] = b; drawn[b] = new KeyValuePair<Ic, int>(k, size);
             return b;
         }
 
@@ -137,6 +140,12 @@ namespace SnapLite
                 case Ic.Warning: Poly(g, p, 12, 4, 21, 19.5f, 3, 19.5f); L(g, p, 12, 10, 12, 14.5f); g.FillEllipse(f, 11.1f, 16, 1.9f, 1.9f); break;
                 case Ic.Bug: g.DrawEllipse(p, 8, 7, 8, 12); L(g, p, 12, 7, 12, 19); L(g, p, 8, 11, 4, 9.5f); L(g, p, 16, 11, 20, 9.5f); L(g, p, 8, 15, 4, 16.5f); L(g, p, 16, 15, 20, 16.5f); Lines(g, p, 10, 7, 9, 4.5f); Lines(g, p, 14, 7, 15, 4.5f); break;
                 case Ic.Flag: L(g, p, 6, 4, 6, 21); Poly(g, p, 6, 5, 18.5f, 5, 15.5f, 9, 18.5f, 13, 6, 13); break;
+                case Ic.Sun: g.DrawEllipse(p, 8, 8, 8, 8); for (int i = 0; i < 8; i++) { double a = i * Math.PI / 4; L(g, p, 12 + (float)Math.Cos(a) * 6.8f, 12 + (float)Math.Sin(a) * 6.8f, 12 + (float)Math.Cos(a) * 9.3f, 12 + (float)Math.Sin(a) * 9.3f); } break;
+                case Ic.Moon: using (var gp = new GraphicsPath()) { gp.AddArc(4, 4, 16, 16, 15.6f, 253f); gp.AddArc(10, 2, 13, 13, 223.8f, -163.3f); gp.CloseFigure(); g.DrawPath(p, gp); } break;
+                case Ic.Eye: { using (var gp = new GraphicsPath()) { gp.AddBezier(2.5f, 12, 6, 6, 18, 6, 21.5f, 12); gp.AddBezier(21.5f, 12, 18, 18, 6, 18, 2.5f, 12); gp.CloseFigure(); g.DrawPath(p, gp); } g.DrawEllipse(p, 9, 9, 6, 6); break; }
+                case Ic.EyeOff: { using (var gp = new GraphicsPath()) { gp.AddBezier(2.5f, 12, 6, 6, 18, 6, 21.5f, 12); gp.AddBezier(21.5f, 12, 18, 18, 6, 18, 2.5f, 12); gp.CloseFigure(); g.DrawPath(p, gp); } L(g, p, 4, 4, 20, 20); break; }
+                case Ic.Lock: using (var gp = Theme.RoundRect(new RectangleF(5, 10.5f, 14, 10), 2)) g.DrawPath(p, gp); g.DrawArc(p, 8, 4, 8, 9, 180, 180); L(g, p, 8, 8.5f, 8, 10.5f); L(g, p, 16, 8.5f, 16, 10.5f); break;
+                case Ic.Unlock: using (var gp = Theme.RoundRect(new RectangleF(5, 10.5f, 14, 10), 2)) g.DrawPath(p, gp); g.DrawArc(p, 8, 4, 8, 9, 180, 180); L(g, p, 8, 8.5f, 8, 10.5f); break;
                 case Ic.Pin: g.DrawEllipse(p, 7.5f, 3.5f, 9, 9); L(g, p, 12, 12.5f, 12, 21); g.FillEllipse(f, 10.5f, 6.5f, 3, 3); break;
                 case Ic.Bulb: g.DrawEllipse(p, 6.5f, 3.5f, 11, 11); L(g, p, 9.5f, 17.5f, 14.5f, 17.5f); L(g, p, 10.5f, 20.5f, 13.5f, 20.5f); L(g, p, 9.5f, 14.5f, 9.5f, 17.5f); L(g, p, 14.5f, 14.5f, 14.5f, 17.5f); break;
                 case Ic.Eraser: Poly(g, p, 4, 15, 12, 5, 20, 11, 12, 20, 8, 20); L(g, p, 8, 11, 16, 17); break;

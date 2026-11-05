@@ -12,7 +12,7 @@ namespace SnapLite
         public AboutForm()
         {
             Text = "About " + Brand.Name; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false; Icon = AppIcon.Get();
-            StartPosition = FormStartPosition.CenterParent; BackColor = Color.White; Font = Theme.Body(10f); ClientSize = Dpi.S(520, 400);
+            StartPosition = FormStartPosition.CenterParent; BackColor = Theme.White; Font = Theme.Body(10f); ClientSize = Dpi.S(520, 400);
             var top = new Panel { Dock = DockStyle.Top, Height = Dpi.S(190), BackColor = Brand.Dark };
             top.Paint += delegate(object s, PaintEventArgs e)
             {
@@ -31,7 +31,7 @@ namespace SnapLite
     static class Brand
     {
         public const string Name = "XL-Capture", EditorName = "XL-Capture Editor";
-        public const string Version = "1.2.0";                                  // shown to people and used to name the installer
+        public const string Version = "1.3.0";                                  // shown to people and used to name the installer
         public static readonly Color Dark = Color.FromArgb(21, 21, 21);          // the logos' own background
         public static readonly Color Gold = Color.FromArgb(255, 195, 0);          // the logos' yellow
         static Bitmap mark, full; static Icon icon;

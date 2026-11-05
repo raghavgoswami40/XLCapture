@@ -1,0 +1,486 @@
+// The video editor's timeline, laid out like Camtasia's: track headers on the left (name, show, sound, lock), a time ruler with the playhead and its
+// green and red range handles, and the tracks with their clips: thumbnails and the sound's waveform on a video, transitions at a clip's ends,
+// zoom-and-pan animations as arrows along its top. Clips move between tracks, trim at their edges and snap to each other and to the playhead.
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Linq;
+using System.Windows.Forms;
+
+namespace SnapLite
+{
+    class VTimeline : Control
+    {
+        public VProject Project;
+        public double Time; public double SelA = -1, SelB = -1;      // the playhead, and the green..red range (none when SelA < 0)
+        public VClip Selected; public VZoom SelectedZoom;
+        public double Pps = 60;                                      // pixels per second
+        double scrollX; int scrollY;
+        public event Action<double> Seek;
+        public event Action BeforeChange, Changed, SelectionChanged;
+        public event Action<VClip, Point> ClipMenu;
+        public event Action<int, Point> TrackMenu;                   // the track's index in Project.Tracks
+        public event Action<string, int, double, VClip> DropItem;   // payload, track index (-1: a new track on top), time, the clip under the pointer
+        readonly ToolTip tip = new ToolTip();
+        // made once: a new font on every paint was a measurable part of each redraw
+        static readonly Font fSemi9 = Theme.Semi(9f), fSemi85 = Theme.Semi(8.5f), fBody8 = Theme.Body(8f), fBody85 = Theme.Body(8.5f), fBold7 = Theme.BodyBold(7f), fBold75 = Theme.BodyBold(7.5f);
+
+        int HeaderW { get { return Dpi.S(176); } }
+        int RulerH { get { return Dpi.S(32); } }
+        int TrackH { get { return Dpi.S(54); } }
+        int BarH { get { return Dpi.S(12); } }
+        Rectangle Area { get { return new Rectangle(HeaderW, RulerH, Math.Max(1, Width - HeaderW), Math.Max(1, Height - RulerH - BarH)); } }
+
+        public VTimeline()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+            BackColor = Theme.Paper; AllowDrop = true; TabStop = true; Font = Theme.Body(9f);
+        }
+
+        public static string Clock(double s, bool fine = true)
+        {
+            if (s < 0) s = 0; s = Math.Round(s, 3); int m = (int)(s / 60); double r = s - m * 60;
+            return fine ? m.ToString("00") + ":" + r.ToString("00.00", System.Globalization.CultureInfo.InvariantCulture) : m.ToString("00") + ":" + ((int)r).ToString("00");
+        }
+        public double XToTime(int x) { return Math.Max(0, scrollX + (x - HeaderW) / Pps); }
+        public int TimeToX(double t) { return HeaderW + (int)Math.Round((t - scrollX) * Pps); }
+        // tracks are shown top first: the last in the list (drawn over the others) at the top
+        int RowOf(int ti) { return Project.Tracks.Count - 1 - ti; }
+        int TrackY(int ti) { return RulerH + RowOf(ti) * TrackH - scrollY; }
+        int TrackAt(int y) { if (Project == null || y < RulerH) return -2; int row = (y - RulerH + scrollY) / TrackH; int ti = Project.Tracks.Count - 1 - row; return ti >= 0 && ti < Project.Tracks.Count ? ti : -1; }
+        Rectangle ClipRect(int ti, VClip c) { int y = TrackY(ti); return new Rectangle(TimeToX(c.Start), y + Dpi.S(3), Math.Max(2, (int)Math.Round(c.Length * Pps)), TrackH - Dpi.S(6)); }
+
+        public void EnsureVisible(double t)
+        {
+            var a = Area; double vis = a.Width / Pps;
+            if (t < scrollX) scrollX = Math.Max(0, t - vis * 0.1); else if (t > scrollX + vis * 0.95) scrollX = t - vis * 0.5;
+        }
+        // the playhead moved: only the strips it left and reached are drawn again (the rest of a wide timeline has not changed)
+        public void MoveTime(double t)
+        {
+            double old = Time, sx = scrollX; Time = Math.Max(0, t); EnsureVisible(Time);
+            if (sx != scrollX || !IsHandleCreated) { Invalidate(); return; }
+            int w = Dpi.S(90); foreach (var x in new[] { TimeToX(old), TimeToX(Time) }) Invalidate(new Rectangle(x - w, 0, w * 2, Height));
+        }
+        // scroll so a clip's track (and the clip) can be seen
+        public void EnsureClipVisible(VClip c)
+        {
+            if (Project == null || c == null) return; int ti = Project.Tracks.FindIndex(t => t.Clips.Contains(c)); if (ti < 0) return;
+            int y = TrackY(ti), max = Math.Max(0, Project.Tracks.Count * TrackH - Area.Height);
+            if (y < RulerH) scrollY = Math.Max(0, scrollY - (RulerH - y)); else if (y + TrackH > Area.Bottom) scrollY = Math.Min(max, scrollY + (y + TrackH - Area.Bottom));
+            double vis = Area.Width / Pps; if (c.End < scrollX || c.Start > scrollX + vis) scrollX = Math.Max(0, c.Start - vis * 0.1);
+            Invalidate();
+        }
+        public void ZoomToFit()
+        {
+            double d = Math.Max(5, Project == null ? 5 : Project.Duration + 1); Pps = Math.Max(4, Math.Min(400, Area.Width / d)); scrollX = 0; Invalidate();
+        }
+        public void ZoomBy(double k, double around)
+        {
+            double x = TimeToX(around); Pps = Math.Max(2, Math.Min(600, Pps * k)); scrollX = Math.Max(0, around - (x - HeaderW) / Pps); Invalidate();
+        }
+        double MaxScroll { get { return Math.Max(0, (Project == null ? 0 : Project.Duration) + 5 - Area.Width / Pps); } }
+
+        // ---------------------------------------------------------------- painting
+        protected override void OnPaint(PaintEventArgs e)
+        {
+#if DEVCHECKS
+            var swTl = System.Diagnostics.Stopwatch.StartNew(); try { PaintAll(e); } finally { double q; VRender.Cost.TryGetValue("TL", out q); VRender.Cost["TL"] = q + swTl.Elapsed.TotalMilliseconds; }
+        }
+        void PaintAll(PaintEventArgs e)
+        {
+#endif
+            var g = e.Graphics; g.Clear(Theme.Paper); if (Project == null) return; paintClip = e.ClipRectangle;
+            g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            var a = Area;
+            // tracks
+            for (int ti = 0; ti < Project.Tracks.Count; ti++)
+            {
+                var tr = Project.Tracks[ti]; int y = TrackY(ti); if (y + TrackH < RulerH || y > Height) continue;
+                using (var b = new SolidBrush(RowOf(ti) % 2 == 0 ? Theme.White : Theme.Sheet)) g.FillRectangle(b, a.Left, y, a.Width, TrackH);
+                using (var p = new Pen(Theme.Rule)) g.DrawLine(p, a.Left, y + TrackH - 1, Width, y + TrackH - 1);
+                var st = g.Save(); g.SetClip(new Rectangle(a.Left, RulerH, a.Width, a.Height));
+                foreach (var c in tr.Clips) DrawClip(g, ti, tr, c);
+                g.Restore(st);
+            }
+            // the range
+            if (SelA >= 0 && SelB > SelA)
+            {
+                int x1 = Math.Max(a.Left, TimeToX(SelA)), x2 = Math.Min(Width, TimeToX(SelB));
+                if (x2 > x1) using (var b = new SolidBrush(Color.FromArgb(46, Theme.Accent))) g.FillRectangle(b, x1, RulerH, x2 - x1, a.Height);
+            }
+            // headers
+            for (int ti = 0; ti < Project.Tracks.Count; ti++)
+            {
+                var tr = Project.Tracks[ti]; int y = TrackY(ti); if (y + TrackH < RulerH || y > Height) continue;
+                var st = g.Save(); g.SetClip(new Rectangle(0, RulerH, HeaderW, a.Height));
+                using (var b = new SolidBrush(Theme.Sheet)) g.FillRectangle(b, 0, y, HeaderW, TrackH);
+                using (var p = new Pen(Theme.Rule)) { g.DrawLine(p, 0, y + TrackH - 1, HeaderW, y + TrackH - 1); }
+                { var f = fSemi9; TextRenderer.DrawText(g, tr.Name, f, new Rectangle(Dpi.S(10), y + Dpi.S(6), HeaderW - Dpi.S(16), Dpi.S(20)), tr.Hidden ? Theme.Mist : Theme.Ink, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix); }
+                var bs = HeaderButtons(ti);
+                Ico(g, bs[0], tr.Hidden ? Ic.EyeOff : Ic.Eye, tr.Hidden ? "Show" : "Hide", tr.Hidden);
+                Ico(g, bs[1], tr.Mute ? Ic.Mute : Ic.Speaker, tr.Mute ? "Sound off" : "Sound on", tr.Mute);
+                Ico(g, bs[2], tr.Lock ? Ic.Lock : Ic.Unlock, tr.Lock ? "Locked" : "Lock", tr.Lock);
+                g.Restore(st);
+            }
+            using (var p = new Pen(Theme.Rule)) g.DrawLine(p, HeaderW - 1, RulerH, HeaderW - 1, Height);
+            // ruler
+            DrawRuler(g);
+            // playhead
+            int px = TimeToX(Time);
+            if (px >= a.Left - 1 && px <= Width)
+            {
+                using (var p = new Pen(Theme.Ink, Dpi.S(2))) g.DrawLine(p, px, RulerH - Dpi.S(6), px, a.Bottom);
+                string label = Clock(Time); using (var f = Theme.Semi(8.5f))
+                {
+                    var sz = TextRenderer.MeasureText(label, f); var r = new Rectangle(px - sz.Width / 2 - Dpi.S(4), Dpi.S(3), sz.Width + Dpi.S(8), Dpi.S(20));
+                    if (r.Left < HeaderW) r.X = HeaderW; using (var path = Theme.RoundRect(r, Dpi.S(5))) using (var b = new SolidBrush(Theme.Ink)) g.FillPath(b, path);
+                    TextRenderer.DrawText(g, label, f, r, Theme.Paper, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);      // the ink's opposite: readable in light and dark
+                }
+            }
+            if (SelA >= 0 && SelB > SelA) { Handle(g, TimeToX(SelA), Theme.Ok); Handle(g, TimeToX(SelB), Theme.Mark); }
+            // the scroll bar
+            var bar = new Rectangle(HeaderW, Height - BarH, a.Width, BarH);
+            using (var b = new SolidBrush(Theme.Sheet)) g.FillRectangle(b, bar);
+            double total = Math.Max(Area.Width / Pps, (Project.Duration + 5)); var thumb = ThumbRect();
+            using (var path = Theme.RoundRect(thumb, Dpi.S(4))) using (var b = new SolidBrush(dragMode == Drag.Scroll ? Theme.Slate : Theme.Line)) g.FillPath(b, path);
+            if (dropAt >= 0) using (var p = new Pen(Theme.Accent, Dpi.S(2)) { DashStyle = DashStyle.Dash }) { int x = TimeToX(dropAt); g.DrawLine(p, x, RulerH, x, a.Bottom); }
+            if (!Focused) { } else using (var p = new Pen(Theme.Accent)) g.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
+        }
+        Rectangle paintClip;      // what is being drawn again: anything outside it is skipped
+        Rectangle ThumbRect()
+        {
+            var a = Area; double vis = a.Width / Pps, total = Math.Max(vis, (Project == null ? 0 : Project.Duration) + 5);
+            int w = Math.Max(Dpi.S(30), (int)(a.Width * vis / total)), x = HeaderW + (int)((a.Width - w) * (total <= vis ? 0 : scrollX / (total - vis)));
+            return new Rectangle(x, Height - BarH + Dpi.S(2), w, BarH - Dpi.S(4));
+        }
+        void Handle(Graphics g, int x, Color c)
+        {
+            if (x < HeaderW - 2) return;
+            using (var p = new Pen(c, Dpi.S(2))) g.DrawLine(p, x, RulerH, x, Area.Bottom);
+            var pts = new[] { new Point(x - Dpi.S(7), RulerH - Dpi.S(14)), new Point(x + Dpi.S(7), RulerH - Dpi.S(14)), new Point(x + Dpi.S(7), RulerH - Dpi.S(5)), new Point(x, RulerH), new Point(x - Dpi.S(7), RulerH - Dpi.S(5)) };
+            using (var b = new SolidBrush(c)) g.FillPolygon(b, pts);
+        }
+        Rectangle[] HeaderButtons(int ti)
+        {
+            int y = TrackY(ti) + TrackH - Dpi.S(30), s = Dpi.S(24);
+            return new[] { new Rectangle(Dpi.S(8), y, s, s), new Rectangle(Dpi.S(8) + s + Dpi.S(4), y, s, s), new Rectangle(Dpi.S(8) + 2 * (s + Dpi.S(4)), y, s, s) };
+        }
+        void Ico(Graphics g, Rectangle r, Ic ic, string name, bool on)
+        {
+            if (on) using (var path = Theme.RoundRect(r, Dpi.S(4))) using (var b = new SolidBrush(Theme.AccentTint)) g.FillPath(b, path);
+            g.DrawImage(Icons.Get(ic, Dpi.S(16), on ? Theme.AccentDark : Theme.Slate), r.X + (r.Width - Dpi.S(16)) / 2, r.Y + (r.Height - Dpi.S(16)) / 2);
+        }
+        void DrawRuler(Graphics g)
+        {
+            using (var b = new SolidBrush(Theme.Sheet)) g.FillRectangle(b, 0, 0, Width, RulerH);
+            using (var p = new Pen(Theme.Rule)) g.DrawLine(p, 0, RulerH - 1, Width, RulerH - 1);
+            double[] steps = { 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600 };
+            double major = steps.FirstOrDefault(s => s * Pps >= Dpi.S(90)); if (major == 0) major = 600; double minor = major / 5;
+            var st = g.Save(); g.SetClip(new Rectangle(HeaderW, 0, Width - HeaderW, RulerH));
+            double t0 = Math.Floor(scrollX / minor) * minor;
+            using (var p = new Pen(Theme.Line)) using (var f = Theme.Body(8f))
+                for (double t = t0; TimeToX(t) < Width; t += minor)
+                {
+                    int x = TimeToX(t); if (x < paintClip.Left - Dpi.S(80) || x > paintClip.Right) continue; bool isMajor = Math.Abs(t / major - Math.Round(t / major)) < 1e-6;
+                    g.DrawLine(p, x, RulerH - (isMajor ? Dpi.S(12) : Dpi.S(6)), x, RulerH - 1);
+                    if (isMajor) TextRenderer.DrawText(g, major < 1 ? Clock(t) : Clock(t, false), f, new Point(x + Dpi.S(3), Dpi.S(4)), Theme.Slate, TextFormatFlags.NoPadding);
+                }
+            g.Restore(st);
+            { var f = fBody85; TextRenderer.DrawText(g, Project.Tracks.Count + (Project.Tracks.Count == 1 ? " track" : " tracks"), f, new Rectangle(Dpi.S(10), 0, HeaderW - Dpi.S(12), RulerH), Theme.Slate, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix); }
+        }
+
+        static Color MediaFill { get { return Theme.ClipVideo; } } static Color MediaEdge { get { return Theme.ClipVideoEdge; } } static Color AnnoFill { get { return Theme.ClipNote; } } static Color AnnoEdge { get { return Theme.ClipNoteEdge; } }
+        static Color ImageFill { get { return Theme.ClipPicture; } } static Color ImageEdge { get { return Theme.ClipPictureEdge; } } static Color AudioFill { get { return Theme.ClipSound; } } static Color AudioEdge { get { return Theme.ClipSoundEdge; } }
+        void DrawClip(Graphics g, int ti, VTrack tr, VClip c)
+        {
+            var r = ClipRect(ti, c); if (r.Right < HeaderW || r.Left > Width || !r.IntersectsWith(paintClip)) return;
+            var m = c.HasMedia ? MediaStore.Get(c.File) : null; bool audioOnly = m != null && !m.HasVideo;
+            Color fill = c.Kind == VKind.Media ? (audioOnly ? AudioFill : MediaFill) : c.Kind == VKind.Image ? ImageFill : AnnoFill, edge = c.Kind == VKind.Media ? (audioOnly ? AudioEdge : MediaEdge) : c.Kind == VKind.Image ? ImageEdge : AnnoEdge;
+            if (tr.Hidden || tr.Lock) fill = Theme.Mix(fill, Theme.Paper, 0.5f);
+            using (var path = Theme.RoundRect(r, Dpi.S(6)))
+            {
+                using (var b = new SolidBrush(fill)) g.FillPath(b, path);
+                var st = g.Save(); g.SetClip(path, CombineMode.Intersect);
+                int labelH = Dpi.S(18);
+                // thumbnails along the clip
+                if (m != null && m.HasVideo)
+                {
+                    int th = r.Height - labelH - (m.HasAudio ? Dpi.S(14) : 0); var sz = m.Size; int tw = Math.Max(8, th * sz.Width / Math.Max(1, sz.Height));
+                    for (int x = Math.Max(r.Left, HeaderW - tw); x < Math.Min(r.Right, Width); x += tw)
+                    {
+                        if (x + tw < paintClip.Left || x > paintClip.Right) continue;
+                        double local = (x - r.Left) / Pps;
+                        Image thumb = m.IsImage ? (Image)m.Picture : m.ThumbAt(c.SrcAt(local));
+                        if (thumb != null) { g.InterpolationMode = InterpolationMode.HighQualityBilinear; g.DrawImage(thumb, new Rectangle(x, r.Top + labelH, tw, th)); }
+                    }
+                }
+                // the waveform
+                if (m != null && m.Peaks != null && c.Kind == VKind.Media)
+                {
+                    int top = m.HasVideo ? r.Bottom - Dpi.S(14) : r.Top + labelH, h = r.Bottom - top - 1, mid = top + h / 2;
+                    // one shape for the whole visible waveform (a line per pixel was most of the timeline's drawing time)
+                    int x0 = Math.Max(Math.Max(r.Left, HeaderW), paintClip.Left - 1), x1 = Math.Min(Math.Min(r.Right, Width), paintClip.Right + 1);
+                    if (x1 > x0 + 1)
+                    {
+                        var upper = new PointF[x1 - x0]; var bottom = new PointF[x1 - x0];
+                        for (int x = x0; x < x1; x++)
+                        {
+                            double lx = (x - r.Left) / Pps, s = c.SrcAt(lx); int k = (int)(s * 100); float v = !c.Moving(lx) || k < 0 || k >= m.Peaks.Length ? 0 : Math.Min(1f, m.Peaks[k] * (float)c.Volume * 1.6f);
+                            float hh = Math.Max(0.5f, v * h / 2); upper[x - x0] = new PointF(x, mid - hh); bottom[x1 - 1 - x] = new PointF(x, mid + hh);
+                        }
+                        var pts = new PointF[upper.Length * 2]; upper.CopyTo(pts, 0); bottom.CopyTo(pts, upper.Length);
+                        var sm = g.SmoothingMode; g.SmoothingMode = SmoothingMode.None;
+                        using (var b = new SolidBrush(tr.Mute ? Theme.Mist : Theme.Mix(edge, Theme.Ink, 0.2f))) g.FillPolygon(b, pts);
+                        g.SmoothingMode = sm;
+                    }
+                }
+                // label
+                using (var b = new SolidBrush(Color.FromArgb(225, fill))) g.FillRectangle(b, r.Left, r.Top, r.Width, labelH);
+                string label = c.Label; if (c.Speed != 1) label += "  " + c.Speed.ToString("0.##") + "x";
+                { var f = fBody85; TextRenderer.DrawText(g, label, f, new Rectangle(Math.Max(r.Left, HeaderW) + Dpi.S(6), r.Top + Dpi.S(1), Math.Max(0, r.Right - Math.Max(r.Left, HeaderW) - Dpi.S(30)), labelH), Theme.Ink, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter); }
+                if (m != null && !m.FramesDone && m.HasVideo && !m.IsImage) { var f = fBody8; TextRenderer.DrawText(g, "preparing...", f, new Rectangle(r.Left + Dpi.S(6), r.Bottom - Dpi.S(18), r.Width, Dpi.S(16)), Theme.Slate, TextFormatFlags.NoPrefix); }
+                if (m != null && m.Failed) { var f = fBody8; TextRenderer.DrawText(g, "cannot be read", f, new Rectangle(r.Left + Dpi.S(6), r.Bottom - Dpi.S(18), r.Width, Dpi.S(16)), Theme.Mark, TextFormatFlags.NoPrefix); }
+                // effects badge
+                bool fx = c.Shadow || c.Gray || c.Sepia || c.Border > 0 || c.Corners > 0 || c.Brightness != 0 || c.Contrast != 0 || c.CursorHighlight || c.ClickRings || c.CursorMagnify || c.FadeIn > 0 || c.FadeOut > 0;
+                if (fx && r.Width > Dpi.S(40)) { var br = new Rectangle(r.Right - Dpi.S(26), r.Top + Dpi.S(2), Dpi.S(22), Dpi.S(14)); using (var bp = Theme.RoundRect(br, Dpi.S(3))) using (var bb = new SolidBrush(edge)) g.FillPath(bb, bp); TextRenderer.DrawText(g, "fx", fBold7, br, Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding); }
+                // held first and last frames
+                if (c.HoldStart > 0) Hold(g, new Rectangle(r.Left, r.Top + labelH, (int)Math.Round(c.HoldStart * Pps), r.Height - labelH));
+                if (c.HoldEnd > 0) { int hw = (int)Math.Round(c.HoldEnd * Pps); Hold(g, new Rectangle(r.Right - hw, r.Top + labelH, hw, r.Height - labelH)); }
+                // transitions at the ends
+                if (c.TransIn.Length > 0) Trans(g, r, (int)(c.TransInLen * Pps), true, edge);
+                if (c.TransOut.Length > 0) Trans(g, r, (int)(c.TransOutLen * Pps), false, edge);
+                // zoom-and-pan animations
+                foreach (var z in c.Zooms)
+                {
+                    int x1 = r.Left + (int)(z.At * Pps), x2 = r.Left + (int)((z.At + z.Len) * Pps), y = r.Top + labelH + Dpi.S(8); bool sel = ReferenceEquals(z, SelectedZoom);
+                    using (var p = new Pen(sel ? Theme.Mark : Theme.Charcoal, Dpi.S(sel ? 3 : 2)) { EndCap = LineCap.ArrowAnchor, StartCap = LineCap.RoundAnchor }) g.DrawLine(p, x1, y, Math.Max(x1 + Dpi.S(6), x2), y);
+                    { var f = fBold75; TextRenderer.DrawText(g, (z.Scale * 100).ToString("0") + "%", f, new Point(x1 + Dpi.S(2), y + Dpi.S(3)), sel ? Theme.Mark : Theme.Charcoal, TextFormatFlags.NoPadding); }
+                }
+                g.Restore(st);
+                using (var p = new Pen(ReferenceEquals(c, Selected) ? Theme.Ink : edge, ReferenceEquals(c, Selected) ? Dpi.S(3) : 1)) g.DrawPath(p, path);
+            }
+        }
+        static void Hold(Graphics g, Rectangle r)
+        {
+            if (r.Width < 1) return;
+            using (var b = new HatchBrush(HatchStyle.WideUpwardDiagonal, Color.FromArgb(110, Color.White), Color.FromArgb(70, Theme.Ink))) g.FillRectangle(b, r);
+            if (r.Width > Dpi.S(44)) TextRenderer.DrawText(g, "hold", fBold7, new Rectangle(r.X, r.Bottom - Dpi.S(16), r.Width, Dpi.S(14)), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPrefix);
+        }
+        void Trans(Graphics g, Rectangle r, int w, bool start, Color edge)
+        {
+            w = Math.Max(Dpi.S(8), Math.Min(r.Width / 2, w));
+            var pts = start ? new[] { new Point(r.Left, r.Top), new Point(r.Left + w, r.Top), new Point(r.Left, r.Bottom) } : new[] { new Point(r.Right, r.Top), new Point(r.Right - w, r.Top), new Point(r.Right, r.Bottom) };
+            using (var b = new HatchBrush(HatchStyle.WideUpwardDiagonal, Color.FromArgb(150, edge), Color.FromArgb(60, Color.White))) g.FillPolygon(b, pts);
+        }
+
+        // ---------------------------------------------------------------- mouse
+        enum Drag { None, Playhead, RangeNew, RangeA, RangeB, Move, TrimL, TrimR, HoldL, HoldR, Scroll, Zoom }
+        Drag dragMode; Point downAt; VClip dragClip; int dragTrack; double origStart, origLen, origIn, origHoldS, origHoldE, grabOffset; bool holding, altDragged; bool moved; int scrollGrab; double origScroll; double dropAt = -1; VZoom dragZoom; double origAt;
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            Focus(); if (Project == null) return; downAt = e.Location; moved = false;
+            double t = XToTime(e.X);
+            if (e.Y >= Height - BarH && e.X >= HeaderW) { var th = ThumbRect(); if (th.Contains(e.Location)) { dragMode = Drag.Scroll; scrollGrab = e.X; origScroll = scrollX; } else { scrollX = Math.Max(0, Math.Min(MaxScroll, scrollX + (e.X < th.Left ? -1 : 1) * Area.Width / Pps * 0.8)); Invalidate(); } return; }
+            if (e.Y < RulerH)
+            {
+                if (e.X < HeaderW) return;
+                if (SelA >= 0 && SelB > SelA && Math.Abs(e.X - TimeToX(SelA)) <= Dpi.S(8)) { dragMode = Drag.RangeA; return; }
+                if (SelA >= 0 && SelB > SelA && Math.Abs(e.X - TimeToX(SelB)) <= Dpi.S(8)) { dragMode = Drag.RangeB; return; }
+                if ((ModifierKeys & Keys.Shift) != 0) { dragMode = Drag.RangeNew; SelA = SelB = t; Invalidate(); return; }
+                SelA = SelB = -1; dragMode = Drag.Playhead; DoSeek(Snap(t, null, false)); return;
+            }
+            if (e.X < HeaderW)
+            {
+                int ti = TrackAt(e.Y); if (ti < 0) return;
+                var bs = HeaderButtons(ti); var tr = Project.Tracks[ti];
+                if (e.Button == MouseButtons.Left)
+                {
+                    if (bs[0].Contains(e.Location)) { Fire(BeforeChange); tr.Hidden = !tr.Hidden; Fire(Changed); }
+                    else if (bs[1].Contains(e.Location)) { Fire(BeforeChange); tr.Mute = !tr.Mute; Fire(Changed); }
+                    else if (bs[2].Contains(e.Location)) { Fire(BeforeChange); tr.Lock = !tr.Lock; Fire(Changed); }
+                }
+                else if (e.Button == MouseButtons.Right && TrackMenu != null) TrackMenu(ti, PointToScreen(e.Location));
+                Invalidate(); return;
+            }
+            int tiHit = TrackAt(e.Y); VClip hit = null; int hitTrack = -1;
+            if (tiHit >= 0) foreach (var c in Project.Tracks[tiHit].Clips) if (ClipRect(tiHit, c).Contains(e.Location)) { hit = c; hitTrack = tiHit; }
+            if (hit == null)
+            {
+                Selected = null; SelectedZoom = null; Fire(SelectionChanged);
+                if (e.Button == MouseButtons.Left) { dragMode = Drag.Playhead; DoSeek(Snap(t, null, false)); }
+                Invalidate(); return;
+            }
+            // a zoom arrow on the selected clip
+            var r = ClipRect(hitTrack, hit); VZoom z = null;
+            foreach (var zz in hit.Zooms) { int x1 = r.Left + (int)(zz.At * Pps), x2 = r.Left + (int)((zz.At + zz.Len) * Pps), y = r.Top + Dpi.S(18) + Dpi.S(8); if (e.X >= x1 - Dpi.S(4) && e.X <= Math.Max(x1 + Dpi.S(10), x2) + Dpi.S(4) && Math.Abs(e.Y - y) <= Dpi.S(8)) z = zz; }
+            Selected = hit; SelectedZoom = z; Fire(SelectionChanged); Invalidate();
+            if (e.Button == MouseButtons.Right) { if (ClipMenu != null) ClipMenu(hit, PointToScreen(e.Location)); return; }
+            if (Project.Tracks[hitTrack].Lock) return;
+            dragClip = hit; dragTrack = hitTrack; origStart = hit.Start; origLen = hit.Length; origIn = hit.In; origHoldS = hit.HoldStart; origHoldE = hit.HoldEnd; grabOffset = t - hit.Start;
+            holding = (ModifierKeys & Keys.Alt) != 0 && hit.Kind == VKind.Media;      // Alt on an edge of a video: hold its first or last frame
+            if (z != null) { dragMode = Drag.Zoom; dragZoom = z; origAt = z.At; return; }
+            int edgeW = Dpi.S(7);
+            dragMode = e.X - r.Left <= edgeW && r.Width > edgeW * 3 ? Drag.TrimL : r.Right - e.X <= edgeW && r.Width > edgeW * 3 ? Drag.TrimR : Drag.Move;
+            if (holding && dragMode == Drag.TrimL) dragMode = Drag.HoldL; else if (holding && dragMode == Drag.TrimR) dragMode = Drag.HoldR;
+        }
+        void DoSeek(double t) { MoveTime(t); if (Seek != null) Seek(t); }
+        static void Fire(Action a) { if (a != null) a(); }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (Project == null) return; double t = XToTime(e.X);
+            if (dragMode == Drag.None)
+            {
+                Cursor c = Cursors.Default; string tp = null;
+                int ti = TrackAt(e.Y);
+                if (e.Y < RulerH && e.X >= HeaderW) { tp = "Click to move the playhead. Shift+drag to choose a range (green to red)."; if (SelA >= 0 && (Math.Abs(e.X - TimeToX(SelA)) <= Dpi.S(8) || Math.Abs(e.X - TimeToX(SelB)) <= Dpi.S(8))) c = Cursors.SizeWE; }
+                else if (ti >= 0 && e.X >= HeaderW)
+                    foreach (var cl in Project.Tracks[ti].Clips)
+                    {
+                        var r = ClipRect(ti, cl); if (!r.Contains(e.Location)) continue; bool edge = e.X - r.Left <= Dpi.S(7) || r.Right - e.X <= Dpi.S(7);
+                        c = edge ? Cursors.SizeWE : Cursors.Hand; tp = cl.Label + "  " + Clock(cl.Start) + " - " + Clock(cl.End) + (edge && cl.Kind == VKind.Media ? "\nDrag to trim. Alt+drag to hold the first or last frame." : "");
+                    }
+                else if (ti >= 0 && e.X < HeaderW) { var bs = HeaderButtons(ti); tp = bs[0].Contains(e.Location) ? "Show or hide this track" : bs[1].Contains(e.Location) ? "Turn this track's sound on or off" : bs[2].Contains(e.Location) ? "Lock this track so its clips cannot change" : "Right-click for track options"; }
+                Cursor = c; if (tip.GetToolTip(this) != (tp ?? "")) tip.SetToolTip(this, tp ?? "");
+                return;
+            }
+            if (!moved && Math.Abs(e.X - downAt.X) < 3 && Math.Abs(e.Y - downAt.Y) < 3 && dragMode != Drag.Playhead && dragMode != Drag.Scroll) return;
+            if (!moved && (dragMode == Drag.Move || dragMode == Drag.TrimL || dragMode == Drag.TrimR || dragMode == Drag.HoldL || dragMode == Drag.HoldR || dragMode == Drag.Zoom)) Fire(BeforeChange);
+            moved = true;
+            switch (dragMode)
+            {
+                case Drag.Scroll: { var a = Area; double vis = a.Width / Pps, total = Math.Max(vis, Project.Duration + 5); var th = ThumbRect(); scrollX = Math.Max(0, Math.Min(MaxScroll, origScroll + (e.X - scrollGrab) * (total - vis) / Math.Max(1, a.Width - th.Width))); break; }
+                case Drag.Playhead: DoSeek(Snap(t, null, false)); break;
+                case Drag.RangeNew: { double s = Snap(t, null, false); SelB = Math.Max(SelA, s); if (s < SelA) { SelB = SelA; SelA = s; dragMode = Drag.RangeA; } break; }
+                case Drag.RangeA: SelA = Math.Max(0, Math.Min(SelB - 0.05, Snap(t, null, false))); break;
+                case Drag.RangeB: SelB = Math.Max(SelA + 0.05, Snap(t, null, false)); break;
+                case Drag.Zoom: { var c = dragClip; dragZoom.At = Math.Max(0, Math.Min(c.Length - 0.05, origAt + (e.X - downAt.X) / Pps)); break; }
+                case Drag.Move:
+                {
+                    double ns = Math.Max(0, t - grabOffset); ns = Snap(ns, dragClip, true, dragClip.Length);
+                    dragClip.Start = ns;
+                    int ti = TrackAt(e.Y); if (ti >= 0 && ti != dragTrack && !Project.Tracks[ti].Lock) { Project.Tracks[dragTrack].Clips.Remove(dragClip); Project.Tracks[ti].Clips.Add(dragClip); dragTrack = ti; }
+                    break;
+                }
+                case Drag.HoldL:
+                {
+                    // dragging left lengthens the still of the first frame; back right shortens it, never into the video
+                    var c = dragClip; double prevEnd = Project.Tracks[dragTrack].Clips.Where(o => o != c && o.End <= origStart + 0.001).Select(o => o.End).DefaultIfEmpty(0).Max();
+                    double ns = Math.Max(prevEnd, Snap(Math.Max(0, t), c, false)); double hold = Math.Max(0, origHoldS + (origStart - ns)); double d = origHoldS - hold;
+                    c.HoldStart = hold; c.Start = origStart + d; c.Length = origLen - d; c.Zooms.ForEach(z => z.At = Math.Max(0, z.At)); altDragged = true;
+                    break;
+                }
+                case Drag.HoldR:
+                {
+                    var c = dragClip; double nextStart = Project.Tracks[dragTrack].Clips.Where(o => o != c && o.Start >= origStart + origLen - 0.001).Select(o => o.Start).DefaultIfEmpty(double.MaxValue).Min();
+                    double ne = Math.Min(nextStart, Snap(t, c, false)); double hold = Math.Max(0, origHoldE + (ne - (origStart + origLen)));
+                    c.HoldEnd = hold; c.Length = origLen - origHoldE + hold; altDragged = true;
+                    break;
+                }
+                case Drag.TrimL:
+                {
+                    var c = dragClip; double ns = Snap(Math.Max(0, t), c, false); double d = ns - origStart;
+                    double minLen = 0.1; d = Math.Min(d, origLen - minLen);
+                    if (c.Kind == VKind.Media) { d = Math.Max(d, -origIn / c.Speed); d = Math.Min(d, origLen - origHoldS - origHoldE - 0.05); }
+                    double prevEnd = Project.Tracks[dragTrack].Clips.Where(o => o != c && o.End <= origStart + 0.001).Select(o => o.End).DefaultIfEmpty(0).Max(); d = Math.Max(d, prevEnd - origStart);
+                    c.Start = origStart + d; c.Length = origLen - d; if (c.Kind == VKind.Media) c.In = Math.Max(0, origIn + d * c.Speed);
+                    c.Zooms.ForEach(z => z.At = Math.Max(0, z.At));
+                    break;
+                }
+                case Drag.TrimR:
+                {
+                    var c = dragClip; double ne = Snap(t, c, false); double len = Math.Max(0.1, ne - c.Start);
+                    var m = c.Kind == VKind.Media ? MediaStore.Get(c.File) : null;
+                    if (m != null && m.Duration > 0) len = Math.Min(len, c.HoldStart + c.HoldEnd + (m.Duration - c.In) / c.Speed);
+                    if (c.Kind == VKind.Media) len = Math.Max(len, c.HoldStart + c.HoldEnd + 0.05);
+                    double nextStart = Project.Tracks[dragTrack].Clips.Where(o => o != c && o.Start >= c.Start + origLen - 0.001).Select(o => o.Start).DefaultIfEmpty(double.MaxValue).Min(); len = Math.Min(len, nextStart - c.Start);
+                    c.Length = len; break;
+                }
+            }
+            if (e.X > Width - Dpi.S(20) && dragMode != Drag.Scroll) scrollX = Math.Min(MaxScroll + 5, scrollX + 4 / Pps * 10); else if (e.X < HeaderW + Dpi.S(10) && dragMode != Drag.Scroll && scrollX > 0) scrollX = Math.Max(0, scrollX - 4 / Pps * 10);
+            if (dragMode != Drag.Playhead) Invalidate();      // moving the playhead redraws only its own strips (MoveTime)
+            if (dragMode == Drag.Move || dragMode == Drag.TrimL || dragMode == Drag.TrimR || dragMode == Drag.HoldL || dragMode == Drag.HoldR || dragMode == Drag.Zoom) Fire(Live);
+        }
+        public event Action Live;      // a clip is being dragged: the preview follows
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            var mode = dragMode; dragMode = Drag.None;
+            if (mode == Drag.Move && moved)
+            {
+                // two clips cannot share a stretch of one track: an overlapping clip goes on a new track above
+                var tr = Project.Tracks[dragTrack];
+                if (tr.Clips.Any(o => o != dragClip && o.Start < dragClip.End - 0.001 && o.End > dragClip.Start + 0.001))
+                {
+                    tr.Clips.Remove(dragClip); var nt = new VTrack { Name = "Track " + (Project.Tracks.Count + 1) }; nt.Clips.Add(dragClip); Project.Tracks.Insert(dragTrack + 1, nt);
+                }
+            }
+            if (moved && (mode == Drag.Move || mode == Drag.TrimL || mode == Drag.TrimR || mode == Drag.HoldL || mode == Drag.HoldR || mode == Drag.Zoom)) Fire(Changed);
+            if ((mode == Drag.RangeNew || mode == Drag.RangeA || mode == Drag.RangeB) && SelB - SelA < 0.05) SelA = SelB = -1;
+            if (mode == Drag.RangeNew || mode == Drag.RangeA || mode == Drag.RangeB) Fire(SelectionChanged);
+            dragClip = null; dragZoom = null; Invalidate();
+        }
+        protected override void OnMouseDoubleClick(MouseEventArgs e) { if (e.Y > RulerH && e.X > HeaderW && Selected != null) DoSeek(XToTime(e.X)); }
+
+        // the nearest edge, playhead or range end within a few pixels
+        double Snap(double t, VClip self, bool both, double len = 0)
+        {
+            if ((ModifierKeys & Keys.Alt) != 0 || Project == null) return t;
+            double best = t, bestD = Dpi.S(9) / Pps;
+            var pts = new List<double> { 0, Time }; if (SelA >= 0) { pts.Add(SelA); pts.Add(SelB); }
+            foreach (var c in Project.AllClips) if (c != self) { pts.Add(c.Start); pts.Add(c.End); }
+            foreach (var p in pts)
+            {
+                if (self != null && p == Time && dragMode == Drag.Playhead) continue;
+                double d = Math.Abs(p - t); if (d < bestD) { bestD = d; best = p; }
+                if (both) { d = Math.Abs(p - (t + len)); if (d < bestD) { bestD = d; best = p - len; } }
+            }
+            return Math.Max(0, best);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            if (Project == null) return;
+            if ((ModifierKeys & Keys.Control) != 0) ZoomBy(Math.Pow(1.2, e.Delta / 120.0), XToTime(e.X));
+            else if ((ModifierKeys & Keys.Shift) != 0 || e.X < HeaderW) { int max = Math.Max(0, Project.Tracks.Count * TrackH - Area.Height); scrollY = Math.Max(0, Math.Min(max, scrollY - e.Delta / 2)); }
+            else scrollX = Math.Max(0, Math.Min(MaxScroll, scrollX - e.Delta / 120.0 * Area.Width / Pps * 0.15));
+            Invalidate();
+        }
+
+        // ---------------------------------------------------------------- drag and drop from the panels on the left (and files from Explorer)
+        protected override void OnDragOver(DragEventArgs e)
+        {
+            base.OnDragOver(e); var p = PointToClient(new Point(e.X, e.Y));
+            bool ok = e.Data.GetDataPresent(DataFormats.StringFormat) || e.Data.GetDataPresent(DataFormats.FileDrop);
+            e.Effect = ok ? DragDropEffects.Copy : DragDropEffects.None; dropAt = ok ? Snap(XToTime(p.X), null, false) : -1; Invalidate();
+        }
+        protected override void OnDragLeave(EventArgs e) { base.OnDragLeave(e); dropAt = -1; Invalidate(); }
+        protected override void OnDragDrop(DragEventArgs e)
+        {
+            base.OnDragDrop(e); var p = PointToClient(new Point(e.X, e.Y)); dropAt = -1; Invalidate();
+            int ti = TrackAt(p.Y); double t = Snap(XToTime(p.X), null, false); VClip under = null;
+            if (ti >= 0) foreach (var c in Project.Tracks[ti].Clips) if (ClipRect(ti, c).Contains(p)) under = c;
+            if (DropItem == null) return;
+            if (e.Data.GetDataPresent(DataFormats.FileDrop)) { foreach (var f in (string[])e.Data.GetData(DataFormats.FileDrop)) DropItem("file:" + f, ti, t, under); return; }
+            var s = e.Data.GetData(DataFormats.StringFormat) as string; if (s != null) DropItem(s, ti, t, under);
+        }
+#if DEVCHECKS      // the dev check drives drags through these
+        internal void SimDown(Point p) { OnMouseDown(new MouseEventArgs(MouseButtons.Left, 1, p.X, p.Y, 0)); }
+        internal void SimMove(Point p) { OnMouseMove(new MouseEventArgs(MouseButtons.Left, 0, p.X, p.Y, 0)); }
+        internal void SimUp(Point p) { OnMouseUp(new MouseEventArgs(MouseButtons.Left, 1, p.X, p.Y, 0)); }
+        internal Point RulerPoint(double t) { return new Point(TimeToX(t), RulerH / 2); }
+        internal Point ClipPoint(VClip c) { int ti = Project.Tracks.FindIndex(tr => tr.Clips.Contains(c)); var r = ClipRect(ti, c); return new Point(r.X + r.Width / 2, r.Y + r.Height / 2); }
+#endif
+        public override bool PreProcessMessage(ref Message msg)
+        {
+            const int WM_SYSKEYUP = 0x105, VK_MENU = 0x12;
+            if (msg.Msg == WM_SYSKEYUP && msg.WParam.ToInt32() == VK_MENU && altDragged) { altDragged = false; return true; }
+            return base.PreProcessMessage(ref msg);
+        }
+        // which end of a clip a point is nearer, for dropping a transition
+        public bool NearStart(VClip c, Point screen) { var p = PointToClient(screen); int ti = Project.Tracks.FindIndex(t => t.Clips.Contains(c)); if (ti < 0) return true; var r = ClipRect(ti, c); return p.X < r.Left + r.Width / 2; }
+    }
+}
