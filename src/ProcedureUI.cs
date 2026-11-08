@@ -19,7 +19,7 @@ namespace SnapLite
             using (var f = Theme.Semi(8.75f))
             {
                 var sz = g.MeasureString(text, f); int w = (int)sz.Width + Dpi.S(16), h = Dpi.S(22); var r = new Rectangle(at.X, at.Y, w, h);
-                using (var p = Theme.Pill(r)) using (var br = new SolidBrush(tint ? (onSelected ? Color.White : Theme.AccentTint) : Theme.Sheet)) g.FillPath(br, p);
+                using (var p = Theme.Pill(r)) using (var br = new SolidBrush(tint ? (onSelected ? Theme.White : Theme.AccentTint) : Theme.Sheet)) g.FillPath(br, p);
                 using (var br = new SolidBrush(tint ? Theme.AccentInk : Theme.Slate)) g.DrawString(text, f, br, r.X + Dpi.S(8), r.Y + (h - sz.Height) / 2 + 1);
                 return r;
             }

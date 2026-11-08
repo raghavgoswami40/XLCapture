@@ -116,6 +116,7 @@ namespace SnapLite
         public static Guid Aperture = new Guid("d7388766-18fe-48c6-a177-ee894867c8c4"), KeySpacing = new Guid("c16eb52b-73a1-476f-8d62-839d6a020652");
         public static Guid Channels = new Guid("37e48bf5-645e-4c5b-89de-ada9e29b696a"), Rate = new Guid("5faeeae7-0290-4c31-9e8a-c534f68d9dba"), Bits = new Guid("f2deb57f-40fa-4764-aa33-ed4f2d1ff669");
         public static Guid BlockAlign = new Guid("322de230-9eeb-43bd-ab7a-ff412251541d"), BytesPerSec = new Guid("1aab75c8-cfef-451c-ab95-ac034b8e1731");
+        public static Guid AdvancedProcessing = new Guid("0f81da2c-b537-4672-a8b2-a681b17307a3");      // lets the reader change the size of what it gives
         public static Guid VideoProcessing = new Guid("fb394f3d-ccf1-42ee-bbb3-f9b845d5681d"), Hardware = new Guid("a634a91c-822b-41b9-a494-4de4643612b0"), Duration = new Guid("6c990d33-bb8e-477a-8598-0d5d96fcd88a");
         public const uint FirstVideo = 0xFFFFFFFC, FirstAudio = 0xFFFFFFFD, AllStreams = 0xFFFFFFFE, Source = 0xFFFFFFFF;
         public const uint EndOfStream = 2, ReadError = 1;
@@ -172,16 +173,43 @@ namespace SnapLite
         public int Width { get { return crop.Width; } }
         public int Height { get { return crop.Height; } }
         public double Time { get; private set; }      // the time of the picture last read, in seconds
-        public VideoReader(string path)
+        // maxWidth > 0: pictures no wider than that. Windows' video processor makes the smaller picture as it decodes, which is far less work than converting a
+        // whole 4K picture and shrinking it afterwards (6 ms a picture instead of 130). Whatever is asked, the picture keeps its proportions.
+        public VideoReader(string path, int maxWidth = 0) : this(path, maxWidth, 0) { }
+        // width and height both given: pictures of exactly that size (for drawing a clip 1:1, which is the cheapest way to draw it)
+        public VideoReader(string path, int width, int height)
         {
-            Mf.Start(); Mf.IMFAttributes a; Mf.Check(Mf.MFCreateAttributes(out a, 2), "attributes");
-            var k = Mf.VideoProcessing; a.SetUINT32(ref k, 1);
+            Mf.Start();
+            if (width > 0 && Open(path, width, height)) { ReadType(); return; }
+            Release();
+            Open(path, 0, 0); ReadType();
+        }
+        bool Open(string path, int maxWidth, int exactHeight)
+        {
+            Mf.IMFAttributes a; Mf.Check(Mf.MFCreateAttributes(out a, 2), "attributes");
+            var k = maxWidth > 0 ? Mf.AdvancedProcessing : Mf.VideoProcessing; a.SetUINT32(ref k, 1);
             Mf.Check(Mf.MFCreateSourceReaderFromURL(path, a, out r), "open " + System.IO.Path.GetFileName(path)); Mf.Release(a);
             r.SetStreamSelection(Mf.AllStreams, false); r.SetStreamSelection(Mf.FirstVideo, true);
+            int tw = 0, th = 0;
+            if (maxWidth > 0)
+            {
+                Mf.IMFMediaType nt;
+                if (r.GetNativeMediaType(Mf.FirstVideo, 0, out nt) >= 0)
+                {
+                    ulong fv; var fk = Mf.FrameSize; nt.GetUINT64(ref fk, out fv); int nw = (int)(fv >> 32), nh = (int)(fv & 0xFFFFFFFF); var ap = ApertureOf(nt); if (!ap.IsEmpty) { nw = ap.Width; nh = ap.Height; }
+                    Mf.Release(nt);
+                    if (exactHeight > 0) { if (nw > maxWidth || nh > exactHeight) { tw = maxWidth; th = exactHeight; } }
+                    else if (nw > maxWidth + 1 && nh > 0) { tw = Math.Max(2, maxWidth & ~1); th = Math.Max(2, (int)Math.Round(nh * (double)tw / nw) & ~1); }
+                }
+                if (tw == 0) return false;      // already small enough: the plain reader
+            }
             var t = Mf.NewType(); var g = Mf.MajorType; var v = Mf.Video; t.SetGUID(ref g, ref v); g = Mf.SubType; v = Mf.RGB32; t.SetGUID(ref g, ref v);
-            Mf.Check(r.SetCurrentMediaType(Mf.FirstVideo, IntPtr.Zero, t), "pictures as RGB"); Mf.Release(t);
-            ReadType();
+            if (tw > 0) { var fs = Mf.FrameSize; t.SetUINT64(ref fs, Mf.Pack(tw, th)); }
+            int hr = r.SetCurrentMediaType(Mf.FirstVideo, IntPtr.Zero, t); Mf.Release(t);
+            if (hr < 0) { if (tw > 0) return false; Mf.Check(hr, "pictures as RGB"); }
+            return true;
         }
+        void Release() { Mf.Release(r); r = null; }
         void ReadType()
         {
             Mf.IMFMediaType t; Mf.Check(r.GetCurrentMediaType(Mf.FirstVideo, out t), "picture format");
@@ -246,7 +274,7 @@ namespace SnapLite
             }
             finally { Mf.Release(b); }
         }
-        public void Dispose() { Mf.Release(r); r = null; }
+        public void Dispose() { Release(); }
     }
 
     // A file's whole sound as 48 kHz stereo floats (interleaved), whatever it was recorded at. null when it has none.
@@ -423,16 +451,18 @@ namespace SnapLite
             }
         }
         // seconds played since Start
+        readonly object sync = new object();      // the position is read from another thread: never while the device is being closed
         public double Position
         {
-            get { if (!open) return 0; var t = new MMTIME { wType = 4 }; if (waveOutGetPosition(dev, ref t, Marshal.SizeOf(typeof(MMTIME))) != 0 || t.wType != 4) return 0; return t.u / (double)(AudioDecoder.Rate * 4); }
+            get { lock (sync) { if (!open) return 0; var t = new MMTIME { wType = 4 }; if (waveOutGetPosition(dev, ref t, Marshal.SizeOf(typeof(MMTIME))) != 0 || t.wType != 4) return 0; return t.u / (double)(AudioDecoder.Rate * 4); } }
         }
         public void Dispose()
         {
-            if (!open) return; run = false; if (th != null) th.Join(500);
+            lock (sync) { if (!open) return; open = false; }
+            run = false; if (th != null) th.Join(500);
             waveOutReset(dev); int hs = Marshal.SizeOf(typeof(WAVEHDR));
             for (int i = 0; i < Count; i++) { waveOutUnprepareHeader(dev, hdrs[i], hs); Marshal.FreeHGlobal(hdrs[i]); Marshal.FreeHGlobal(bufs[i]); }
-            waveOutClose(dev); open = false;
+            waveOutClose(dev);
         }
     }
 }

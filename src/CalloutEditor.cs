@@ -1,4 +1,4 @@
-// Typing a slide-in callout's text on the canvas: a rich text box laid over the callout, in its colours and at its size on screen, and a bar
+﻿// Typing a slide-in callout's text on the canvas: a rich text box laid over the callout, in its colours and at its size on screen, and a bar
 // above it to style what is selected (Heading, Body, bold, italic, underline, font, size, colour). Done (or Esc, or a click elsewhere) puts
 // the text back on the callout as formatted runs.
 using System;
@@ -13,9 +13,10 @@ namespace SnapLite
     class CalloutEditor : IDisposable
     {
         public readonly VClip Clip; public readonly Panel Host, Bar; readonly RichTextBox box; readonly float k; readonly double basePx; readonly int textColor;
-        readonly ComboBox fontBox, sizeBox; readonly ColorChip colour; bool syncing;
+        readonly ComboBox fontBox, sizeBox; readonly Label rules; readonly ColorChip colour; bool syncing;
         public event Action DoneClicked;
-        public static readonly string[] Fonts = { "Segoe UI", "Segoe UI Semibold", "Arial", "Calibri", "Cambria", "Georgia", "Tahoma", "Trebuchet MS", "Verdana", "Consolas" };
+        public static readonly string[] Fonts = Brand().Concat(new[] { "Segoe UI", "Segoe UI Semibold", "Arial", "Calibri", "Cambria", "Georgia", "Tahoma", "Trebuchet MS", "Verdana", "Consolas" }).ToArray();
+        static string[] Brand() { return CoType.Have ? new[] { CoType.TitleName, CoType.SentenceName, CoType.BodyName } : new string[0]; }
         static readonly double[] Scales = { 0.75, 0.9, 1, 1.15, 1.35, 1.6, 2 };
         public const double HeadingScale = 1.35;
         [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
@@ -37,8 +38,8 @@ namespace SnapLite
             // the bar above it
             Bar = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = Theme.White, Padding = Dpi.P(6, 4, 6, 4) };
             Bar.Paint += delegate(object s, PaintEventArgs e) { using (var p = new Pen(Theme.Line)) e.Graphics.DrawRectangle(p, 0, 0, Bar.Width - 1, Bar.Height - 1); };
-            Bar.Controls.Add(Btn("Heading", "Bold and larger: for a callout's title", delegate { Style(true, HeadingScale); }, 82));
-            Bar.Controls.Add(Btn("Body", "Regular, at the callout's text size", delegate { Style(false, 1); }, 62));
+            Bar.Controls.Add(Btn("Title", "Larger, in Demi Bold: a callout's title (Title Case)", delegate { Style(true, HeadingScale); }, 82));
+            Bar.Controls.Add(Btn("Body", "Normal weight, at the callout's text size: for bullets", delegate { Style(false, 1); }, 62));
             Bar.Controls.Add(Sep());
             Bar.Controls.Add(Btn("B", "Bold (Ctrl+B)", delegate { Toggle(FontStyle.Bold); }, 34, Theme.BodyBold(10f)));
             Bar.Controls.Add(Btn("I", "Italic (Ctrl+I)", delegate { Toggle(FontStyle.Italic); }, 34, new Font(Theme.Body(10f), FontStyle.Italic)));
@@ -55,6 +56,8 @@ namespace SnapLite
             colour.ColorChanged += delegate { Recolour(colour.Value); };
             Bar.Controls.Add(colour);
             Bar.Controls.Add(Sep());
+            rules = new Label { AutoSize = true, ForeColor = Theme.Slate, Font = Theme.Body(9f), Margin = Dpi.P(4, 8, 8, 0), AccessibleName = "Text rules" };
+            Bar.Controls.Add(rules); box.TextChanged += delegate { UpdateRules(); };
             var done = new FlatButton("Done", true) { Size = Dpi.S(70, 30), Margin = Dpi.P(2, 1, 0, 0) }; done.Click += delegate { if (DoneClicked != null) DoneClicked(); };
             Bar.Controls.Add(done);
             SyncBar();
@@ -66,7 +69,7 @@ namespace SnapLite
         static Control Sep() { return new Panel { Size = new Size(1, Dpi.S(22)), BackColor = Theme.Rule, Margin = Dpi.P(4, 5, 4, 0) }; }
 
         // once the box is on the canvas (its window exists): the text with its formatting, all selected, ready to type over or style
-        public void Begin() { Load(VRender.RunsOf(Clip)); SyncBar(); box.Focus(); box.SelectAll(); }
+        public void Begin() { Load(VRender.RunsOf(Clip)); SyncBar(); UpdateRules(); box.Focus(); box.SelectAll(); }
         // place the bar above the callout (below it when there is no room), inside the canvas
         public void PlaceBar(Size canvas)
         {
@@ -123,8 +126,11 @@ namespace SnapLite
         void Style(bool heading, double scale)
         {
             float px = (float)(basePx * scale * k);
+            if (CoType.Have) { Apply(f => Make(heading ? CoType.TitleName : CoType.BodyName, px, f.Style & FontStyle.Underline)); return; }      // Demi Bold for a title, Normal for the rest: no synthetic bold
             Apply(f => Make(f.FontFamily.Name, px, heading ? (f.Style | FontStyle.Bold) & ~FontStyle.Italic : f.Style & ~FontStyle.Bold & ~FontStyle.Italic));
         }
+        // the rules for the text, live: a sentence of at most 20 words, or a title with at most 3 bullets
+        void UpdateRules() { bool over; rules.Text = CoType.Describe(box.Text, out over); rules.ForeColor = over ? Theme.Warn : Theme.Slate; }
         void Recolour(Color c) { box.SelectionColor = c; box.Focus(); }
         void Freeze(bool on) { SendMessage(box.Handle, 0x0B, on ? IntPtr.Zero : (IntPtr)1, IntPtr.Zero); if (!on) box.Invalidate(); }
         void SyncBar()

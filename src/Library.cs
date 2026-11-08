@@ -51,13 +51,79 @@ namespace SnapLite
         public static IEnumerable<string> AllTags() { Load(); return map.Values.SelectMany(e => e.Tags).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(t => t); }
     }
 
+    // tile pictures kept on disk, so the Library does not read and shrink every screenshot each time it opens
+    static class ThumbCache
+    {
+        public static string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SnapLite", "thumbs");
+        static string FileFor(string path)
+        {
+            var fi = new FileInfo(path); string key = path.ToLowerInvariant() + "|" + (fi.Exists ? fi.Length : 0) + "|" + (fi.Exists ? fi.LastWriteTimeUtc.Ticks : 0);
+            using (var sha = System.Security.Cryptography.SHA1.Create()) return Path.Combine(Dir, BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(key))).Replace("-", "") + ".png");
+        }
+        public static bool Has(string path) { try { return File.Exists(FileFor(path)); } catch { return false; } }
+        // the cached picture when there is one, else made and kept
+        public static Bitmap Get(string path)
+        {
+            string f = null;
+            try { f = FileFor(path); if (File.Exists(f)) using (var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) using (var im = Image.FromStream(fs, false, false)) return new Bitmap(im); } catch { }
+            var th = LibraryView.MakeThumb(path);
+            if (th != null && f != null)
+            {
+                try { Directory.CreateDirectory(Dir); string tmp = f + "." + Guid.NewGuid().ToString("N") + ".tmp"; th.Save(tmp, ImageFormat.Png); try { File.Move(tmp, f); } catch { try { File.Delete(tmp); } catch { } } } catch { }
+            }
+            return th;
+        }
+        // fills the cache for the whole captures folder in the background, a little after start, so the first time the Library opens is quick too
+        public static void Warm()
+        {
+            var t = new Thread(delegate()
+            {
+                try
+                {
+                    Thread.Sleep(4000);
+                    if (Directory.Exists(Dir)) foreach (var old in Directory.GetFiles(Dir)) try { if (File.GetLastWriteTimeUtc(old) < DateTime.UtcNow.AddDays(-90)) File.Delete(old); } catch { }
+                    if (!Directory.Exists(Settings.Folder)) return;
+                    foreach (var p in Directory.GetFiles(Settings.Folder).OrderByDescending(x => File.GetLastWriteTime(x)))
+                    {
+                        if (!LibraryView.IsListed(p) || Has(p)) continue;
+                        using (var b = Get(p)) { }
+                        Thread.Sleep(30);
+                    }
+                }
+                catch { }
+            }) { IsBackground = true, Priority = ThreadPriority.BelowNormal };
+            t.Start();
+        }
+    }
+
+    // the library's tiles: while choosing several items (or on a tile's tick) a click ticks or unticks a tile instead of selecting only it
+    class TileList : ListView
+    {
+        public bool SelectMode;
+        public static Rectangle TickRect(Rectangle item) { int d = Dpi.S(24); return new Rectangle(item.X + Dpi.S(12), item.Y + Dpi.S(12), d, d); }
+        protected override void WndProc(ref Message m)
+        {
+            const int WM_LBUTTONDOWN = 0x201, WM_LBUTTONDBLCLK = 0x203;
+            if (m.Msg == WM_LBUTTONDOWN || (m.Msg == WM_LBUTTONDBLCLK && SelectMode))
+            {
+                var pt = new Point((short)(m.LParam.ToInt64() & 0xFFFF), (short)((m.LParam.ToInt64() >> 16) & 0xFFFF)); var hit = HitTest(pt).Item;
+                if (hit != null && (SelectMode || (hit.Selected && SelectedItems.Count > 1 && TickRect(hit.Bounds).Contains(pt))) && (ModifierKeys & (Keys.Shift | Keys.Control)) == 0)
+                {
+                    Focus(); hit.Selected = !hit.Selected; hit.Focused = true; Invalidate(hit.Bounds); return;
+                }
+            }
+            base.WndProc(ref m);
+        }
+    }
+
     class LibraryView : UserControl
     {
 
         static readonly string[] ImgExt = { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff" };
         static readonly string[] VidExt = { ".mp4", ".avi" };
+        internal static bool IsListed(string f) { var e = Path.GetExtension(f).ToLowerInvariant(); return ImgExt.Contains(e) || VidExt.Contains(e) || e == Project.Ext || SessionDoc.IsSessionExt(e); }
 
-        readonly ListView list;
+        readonly TileList list; readonly FlatButton selectBtn, allBtn, delBtn;
         readonly TextBox search;
         readonly ComboBox filter, sort;
         readonly Label count;
@@ -74,8 +140,12 @@ namespace SnapLite
             BackColor = Theme.Paper; ForeColor = Theme.Ink; Font = Theme.Body(9f);
 
 
-            var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = Dpi.S(52), BackColor = Theme.Sheet, Padding = Dpi.P(12, 10, 12, 0), WrapContents = false };
-            bar.Paint += delegate(object s, PaintEventArgs e) { using (var p = new Pen(Theme.Rule)) e.Graphics.DrawLine(p, 0, bar.Height - 1, bar.Width, bar.Height - 1); };
+            // the bar: finding and sorting on the left; choosing several items and deleting them on the right, where a narrow window never hides them
+            var top = new Panel { Dock = DockStyle.Top, Height = Dpi.S(52), BackColor = Theme.Sheet };
+            top.Paint += delegate(object s, PaintEventArgs e) { using (var p = new Pen(Theme.Rule)) e.Graphics.DrawLine(p, 0, top.Height - 1, top.Width, top.Height - 1); };
+            var bar = new FlowLayoutPanel { Dock = DockStyle.Fill, BackColor = Theme.Sheet, Padding = Dpi.P(12, 10, 0, 0), WrapContents = false };
+            var right = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, BackColor = Theme.Sheet, Padding = Dpi.P(8, 10, 4, 0), WrapContents = false };
+            top.Controls.Add(bar); top.Controls.Add(right);
             search = new TextBox { Width = Dpi.S(240), Font = Theme.Body(10f), BorderStyle = BorderStyle.FixedSingle, Margin = new Padding(0, 0, Dpi.S(10), 0), BackColor = Theme.White };
             search.TextChanged += delegate { RefreshList(); };
             filter = new ThemedCombo { Width = Dpi.S(160), Margin = new Padding(0, 0, Dpi.S(8), 0), Font = Theme.Body(9.5f) };
@@ -85,14 +155,23 @@ namespace SnapLite
             var refresh = new FlatButton("Refresh", false) { Margin = new Padding(0, 0, Dpi.S(8), 0), Width = Dpi.S(78) }; refresh.Click += delegate { thumbs.Clear(); RefreshList(); };
             var open = new FlatButton("Open folder", false) { Width = Dpi.S(100) }; open.Click += delegate { Directory.CreateDirectory(Settings.Folder); System.Diagnostics.Process.Start("explorer.exe", Settings.Folder); };
             count = new Label { AutoSize = true, ForeColor = Theme.Slate, Margin = new Padding(Dpi.S(14), Dpi.S(7), 0, 0) };
+            // choosing several items: Select turns on ticks on the tiles (a click ticks or unticks one); Ctrl+click and Shift+click work as well
+            selectBtn = new FlatButton("Select", false) { Icon = Ic.Check, AutoSize = true, Margin = new Padding(0, 0, Dpi.S(8), 0), AccessibleName = "Select several items" };
+            selectBtn.Click += delegate { list.SelectMode = !list.SelectMode; if (!list.SelectMode) list.SelectedItems.Clear(); UpdateSelectBar(); list.Invalidate(); };
+            allBtn = new FlatButton("Select all", false) { AutoSize = true, Margin = new Padding(0, 0, Dpi.S(8), 0), Visible = false };
+            allBtn.Click += delegate { bool all = list.SelectedItems.Count < list.Items.Count; list.BeginUpdate(); foreach (ListViewItem i in list.Items) i.Selected = all; list.EndUpdate(); UpdateSelectBar(); };
+            delBtn = new FlatButton("Delete", false) { Icon = Ic.Trash, AutoSize = true, Margin = new Padding(0, 0, Dpi.S(8), 0), Visible = false, AccessibleName = "Delete the selected items" };
+            delBtn.Click += delegate { DeleteSelected(); };
             bar.Controls.AddRange(new Control[] { search, filter, sort, refresh, open, count });
+            right.Controls.AddRange(new Control[] { delBtn, allBtn, selectBtn });
 
-            list = new ListView { Dock = DockStyle.Fill, View = View.Tile, OwnerDraw = true, MultiSelect = true, BackColor = Theme.Paper, BorderStyle = BorderStyle.None, HideSelection = false, Margin = Padding.Empty };
+            list = new TileList { Dock = DockStyle.Fill, View = View.Tile, OwnerDraw = true, MultiSelect = true, BackColor = Theme.Paper, BorderStyle = BorderStyle.None, HideSelection = false, Margin = Padding.Empty };
             list.TileSize = new Size(tileW, tileH);
-            list.DrawItem += DrawTile; list.ItemActivate += delegate { OpenSelected(); };
-            list.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Delete) DeleteSelected(); else if (e.KeyCode == Keys.Enter) OpenSelected(); else if (e.Control && e.KeyCode == Keys.A) foreach (ListViewItem i in list.Items) i.Selected = true; };
+            list.DrawItem += DrawTile; list.ItemActivate += delegate { if (!list.SelectMode) OpenSelected(); };
+            list.ItemSelectionChanged += delegate { UpdateSelectBarSoon(); };
+            list.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Delete) DeleteSelected(); else if (e.KeyCode == Keys.Enter) OpenSelected(); else if (e.Control && e.KeyCode == Keys.A) { list.BeginUpdate(); foreach (ListViewItem i in list.Items) i.Selected = true; list.EndUpdate(); } else if (e.KeyCode == Keys.Escape && list.SelectMode) { list.SelectMode = false; list.SelectedItems.Clear(); UpdateSelectBar(); list.Invalidate(); } };
             list.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Right) ShowMenu(e.Location); };
-            Controls.Add(list); Controls.Add(bar);
+            Controls.Add(list); Controls.Add(top);
 
             Directory.CreateDirectory(Settings.Folder);
             try
@@ -120,7 +199,7 @@ namespace SnapLite
         {
             if (list == null || IsDisposed) return;
             Directory.CreateDirectory(Settings.Folder);
-            var all = Directory.GetFiles(Settings.Folder).Where(f => { var e = Path.GetExtension(f).ToLowerInvariant(); return ImgExt.Contains(e) || VidExt.Contains(e) || e == Project.Ext || SessionDoc.IsSessionExt(e); }).ToList();
+            var all = Directory.GetFiles(Settings.Folder).Where(IsListed).ToList();
             string q = search.Text.Trim().ToLowerInvariant(); string flt = filter.SelectedItem as string ?? "Everything";
             Func<string, bool> pass = delegate(string f)
             {
@@ -130,17 +209,17 @@ namespace SnapLite
                 if (flt.StartsWith("Tag: ")) return en.Tags.Contains(flt.Substring(5), StringComparer.OrdinalIgnoreCase);
                 return true;
             };
-            var sel = all.Where(pass);
+            var sel = all.Where(pass); var when = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase); Func<string, DateTime> stampOf = f => { DateTime d; if (!when.TryGetValue(f, out d)) when[f] = d = File.GetLastWriteTime(f); return d; };
             switch (sort.SelectedIndex)
             {
-                case 1: sel = sel.OrderBy(f => File.GetLastWriteTime(f)); break; case 2: sel = sel.OrderBy(f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase); break;
-                case 3: sel = sel.OrderByDescending(f => new FileInfo(f).Length); break; default: sel = sel.OrderByDescending(f => File.GetLastWriteTime(f)); break;
+                case 1: sel = sel.OrderBy(stampOf); break; case 2: sel = sel.OrderBy(f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase); break;
+                case 3: sel = sel.OrderByDescending(f => new FileInfo(f).Length); break; default: sel = sel.OrderByDescending(stampOf); break;
             }
             files = sel.ToList();
             list.BeginUpdate(); list.Items.Clear();
             foreach (var f in files) list.Items.Add(new ListViewItem(Path.GetFileNameWithoutExtension(f)) { Tag = f });
             list.EndUpdate();
-            count.Text = files.Count + (files.Count == 1 ? " item" : " items") + (all.Count != files.Count ? " of " + all.Count : "");
+            count.Text = files.Count + (files.Count == 1 ? " item" : " items") + (all.Count != files.Count ? " of " + all.Count : ""); itemsText = count.Text; UpdateSelectBar();
         }
 
         void DrawTile(object sender, DrawListViewItemEventArgs e)
@@ -170,6 +249,14 @@ namespace SnapLite
                 using (var b2 = new SolidBrush(Theme.Slate)) g.DrawString(meta, f, b2, new RectangleF(tile.X + Dpi.S(8), tile.Bottom - Dpi.S(20), tile.Width - Dpi.S(12), Dpi.S(16)), sf);
             }
             if (en.Fav) Icons.Draw(g, Ic.Star, new RectangleF(tile.Right - Dpi.S(26), tile.Bottom - Dpi.S(38), Dpi.S(18), Dpi.S(18)), Theme.Mark);
+            // the tick: shown while choosing several items, and on each selected one
+            if (list.SelectMode || (sel && list.SelectedItems.Count > 1))
+            {
+                var c = TileList.TickRect(r);
+                using (var b = new SolidBrush(sel ? Theme.Cobalt : Color.FromArgb(225, Theme.White))) g.FillEllipse(b, c);
+                using (var p = new Pen(sel ? Theme.Cobalt : Theme.Slate, Dpi.F(1.5f))) g.DrawEllipse(p, c);
+                if (sel) Icons.Draw(g, Ic.Check, RectangleF.Inflate(c, -Dpi.S(3), -Dpi.S(3)), Color.White);
+            }
         }
 
         void Queue(string path)
@@ -178,14 +265,22 @@ namespace SnapLite
             ThreadPool.QueueUserWorkItem(delegate
             {
                 Bitmap th = null;
-                try
-                {
-                    Bitmap src = VidExt.Contains(Path.GetExtension(path).ToLowerInvariant()) ? FirstFrame(path) : path.EndsWith(Project.Ext, StringComparison.OrdinalIgnoreCase) ? Project.ReadPreview(path) : SessionDoc.IsSessionFile(path) ? SessionDoc.ReadThumbnail(path, 400) : LoadSafe(path);
-                    if (src != null) { float k = Math.Min(1f, 360f / Math.Max(src.Width, src.Height)); th = k < 1 ? Effects.Resize(src, Math.Max(1, (int)(src.Width * k)), Math.Max(1, (int)(src.Height * k))) : src; if (!ReferenceEquals(th, src)) src.Dispose(); }
-                }
-                catch { }
+                try { th = ThumbCache.Get(path); } catch { }
                 try { BeginInvoke((Action)delegate { thumbs[path] = th; loading.Remove(path); list.Invalidate(); }); } catch { }
             });
+        }
+        // the small picture a tile shows, made from the file itself (the slow part: a whole screenshot or video picture is read and shrunk)
+        internal static Bitmap MakeThumb(string path)
+        {
+            Bitmap src = null, th = null;
+            try
+            {
+                string ext = Path.GetExtension(path).ToLowerInvariant();
+                src = VidExt.Contains(ext) ? FirstFrame(path) : path.EndsWith(Project.Ext, StringComparison.OrdinalIgnoreCase) ? Project.ReadPreview(path) : SessionDoc.IsSessionFile(path) ? SessionDoc.ReadThumbnail(path, 400) : LoadSafe(path);
+                if (src != null) { float k = Math.Min(1f, 360f / Math.Max(src.Width, src.Height)); th = k < 1 ? Effects.Resize(src, Math.Max(1, (int)(src.Width * k)), Math.Max(1, (int)(src.Height * k))) : src; if (!ReferenceEquals(th, src)) src.Dispose(); }
+            }
+            catch { }
+            return th;
         }
         static Bitmap FirstFrame(string p) { try { return MediaBridge.Frame(p, TimeSpan.Zero); } catch { return null; } }      // a video shows its first picture
         static Bitmap LoadSafe(string p)
@@ -194,6 +289,17 @@ namespace SnapLite
         }
 
         List<string> Selected() { return list.SelectedItems.Cast<ListViewItem>().Select(i => (string)i.Tag).ToList(); }
+        string itemsText = ""; bool barPending;
+        void UpdateSelectBarSoon() { if (barPending || !IsHandleCreated) { if (!IsHandleCreated) UpdateSelectBar(); return; } barPending = true; BeginInvoke((Action)delegate { barPending = false; UpdateSelectBar(); }); }      // once for a whole Select all, not once per item
+        void UpdateSelectBar()
+        {
+            if (selectBtn == null) return; int n = list.SelectedItems.Count; bool show = list.SelectMode || n > 1;
+            selectBtn.Text = list.SelectMode ? "Done" : "Select"; selectBtn.Icon = list.SelectMode ? (Ic?)null : Ic.Check;
+            allBtn.Visible = list.SelectMode; allBtn.Text = n > 0 && n == list.Items.Count ? "Select none" : "Select all";
+            delBtn.Visible = show; delBtn.Enabled = n > 0; delBtn.Text = n > 0 ? "Delete " + n : "Delete";
+            count.Text = n > 0 ? n + " of " + itemsText + " selected" : itemsText;
+            list.Invalidate();
+        }
         void OpenSelected()
         {
             foreach (var p in Selected())
@@ -210,10 +316,15 @@ namespace SnapLite
             if (!Dialogs.ConfirmDelete(this, "Delete", "Move " + (sel.Count == 1 ? Path.GetFileName(sel[0]) : sel.Count + " items") + " to the Recycle Bin?", "Move to Recycle Bin")) return;
             foreach (var p in sel)
             {
-                try { Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(p, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin); LibraryStore.Forget(p); thumbs.Remove(p); }
+                try
+                {
+                    Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(p, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin); LibraryStore.Forget(p); thumbs.Remove(p);
+                    // a recording's companions: its cursor path and the copy without the pointer
+                    foreach (var side in new[] { CursorTrack.FileFor(p), CursorTrack.CleanFor(p) }) try { if (File.Exists(side)) Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(side, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin); } catch { }
+                }
                 catch (Exception ex) { MessageBox.Show(this, ex.Message); }
             }
-            RefreshList();
+            list.SelectMode = false; RefreshList();
         }
 
         void ShowMenu(Point at)
@@ -231,7 +342,8 @@ namespace SnapLite
             m.Items.Add(new ToolStripMenuItem("Export as one PDF...") { Enabled = any }); m.Items[m.Items.Count - 1].Click += delegate { PdfExport(sel); };
             m.Items.Add(it("Show in folder", delegate { System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + sel[0] + "\""); }));
             m.Items.Add(new ToolStripSeparator());
-            m.Items.Add(it("Delete", delegate { DeleteSelected(); }));
+            m.Items.Add(new ToolStripMenuItem("Select several...") { ToolTipText = "Tick several items to delete or combine them" }); m.Items[m.Items.Count - 1].Click += delegate { list.SelectMode = true; UpdateSelectBar(); };
+            m.Items.Add(it(sel.Count > 1 ? "Delete " + sel.Count + " items" : "Delete", delegate { DeleteSelected(); }));
             m.Show(list, at);
         }
 

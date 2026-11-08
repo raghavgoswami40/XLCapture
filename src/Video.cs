@@ -600,6 +600,8 @@ namespace SnapLite
         static FrameForm frame; static RecBar bar; static VideoPanel panel; static Stopwatch clock = new Stopwatch(); static TimeSpan pausedTotal; static DateTime pauseStart;
         static string name, dir, tmpAvi, tmpWav; static AviWriter avi; static List<byte[]> gifFrames; static int gw, gh;
         static StringBuilder cursorLog; static int lastPresses;
+        // a second copy without the pointer (and the pointer's pictures), so the video editor can draw the pointer itself: change it, resize it or take it out
+        static AviWriter clean; static string tmpClean; static Dictionary<IntPtr, int> shapeIds; static StringBuilder shapeLines;
         public static TimeSpan Elapsed { get { return clock.Elapsed - pausedTotal - (Paused ? DateTime.Now - pauseStart : TimeSpan.Zero); } }
         public static string Clock(TimeSpan t) { return t.TotalHours >= 1 ? ((int)t.TotalHours) + ":" + t.Minutes.ToString("00") + ":" + t.Seconds.ToString("00") : ((int)t.TotalMinutes).ToString("00") + ":" + t.Seconds.ToString("00"); }
         public static bool HasMic { get { return mic != null; } }
@@ -635,6 +637,9 @@ namespace SnapLite
                 if (Settings.VidSysAudio) { var s = new SystemAudio(); if (s.Start(tmpSys)) sys = s; else Warning = "System audio could not start. "; }
                 cam = null; if (Settings.VidCamera) { var c = new Camera(); if (c.Start()) cam = c; else Warning += c.Error; }
             }
+            clean = null; tmpClean = Path.ChangeExtension(tmpAvi, ".clean.avi");
+            if (!gif && Settings.VidCursor) { try { clean = new AviWriter(tmpClean, area.Width, area.Height, fps); } catch { clean = null; } }
+            shapeIds = new Dictionary<IntPtr, int>(); shapeLines = new StringBuilder();
             CursorFx.Start(); cursorLog = gif ? null : new StringBuilder(); lastPresses = CursorFx.Presses;
             frame = new FrameForm(area); frame.Show();
             // the controls go on another monitor when there is one (never one being recorded), like a session's recording panel; otherwise a small bar beside the area
@@ -648,7 +653,7 @@ namespace SnapLite
 
         static void Loop(int fps)
         {
-            long tick = 0; byte[] last = null; int delayCs = 100 / fps;
+            long tick = 0; byte[] last = null, lastClean = null; int delayCs = 100 / fps;
             while (!stopFlag)
             {
                 if (Paused) { Thread.Sleep(30); tick = (long)(Elapsed.TotalSeconds * fps); continue; }
@@ -658,14 +663,26 @@ namespace SnapLite
                 if (log != null)
                 {
                     // where the pointer is in this frame, and whether a button went down since the last one: "seconds x y clicked"
-                    var cp = Native.CursorPos; int pr = CursorFx.Presses;
-                    log.Append((tick / (double)fps).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)).Append(' ').Append(cp.X - area.X).Append(' ').Append(cp.Y - area.Y).Append(' ').Append(pr != lastPresses ? '1' : '0').Append('\n');
+                    Point cp; var hc = Native.CursorNow(out cp); int pr = CursorFx.Presses; int shape = -1;
+                    if (hc != IntPtr.Zero && !shapeIds.TryGetValue(hc, out shape))
+                    {
+                        // a pointer picture not seen before in this recording: kept once, as PNG
+                        shape = shapeIds.Count; shapeIds[hc] = shape;
+                        try { int hx, hy; using (var pic = Native.CursorPicture(hc, out hx, out hy)) using (var ms = new MemoryStream()) { pic.Save(ms, System.Drawing.Imaging.ImageFormat.Png); shapeLines.Append("#shape ").Append(shape).Append(' ').Append(hx).Append(' ').Append(hy).Append(' ').Append(Convert.ToBase64String(ms.ToArray())).Append('\n'); } } catch { }
+                    }
+                    log.Append((tick / (double)fps).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)).Append(' ').Append(cp.X - area.X).Append(' ').Append(cp.Y - area.Y).Append(' ').Append(pr != lastPresses ? '1' : '0').Append(' ').Append(shape).Append('\n');
                     lastPresses = pr;
                 }
-                using (var bmp = Native.Grab(area, Settings.VidCursor))
+                using (var bmp = Native.Grab(area, false))
                 {
-                    if (Settings.VidCursor) CursorFx.Draw(bmp, area);
-                    if (cam != null) { using (var cf = cam.Frame()) CursorFx.DrawCamera(bmp, cf); }
+                    Bitmap cf = cam != null ? cam.Frame() : null;
+                    try
+                    {
+                        if (clean != null) { if (cf != null) CursorFx.DrawCamera(bmp, cf); lastClean = clean.Encode(bmp); }
+                        if (Settings.VidCursor) { Native.DrawCursor(bmp, area.Location); CursorFx.Draw(bmp, area); }
+                        if (cf != null) CursorFx.DrawCamera(bmp, cf);
+                    }
+                    finally { if (cf != null) cf.Dispose(); }
                     if (gif)
                     {
                         using (var sm = gw == bmp.Width ? (Bitmap)bmp.Clone() : Effects.Resize(bmp, gw, gh))
@@ -679,7 +696,7 @@ namespace SnapLite
                 if (!gif)
                 {
                     // late? repeat the last frame so the clip keeps real time
-                    do { avi.Add(last); tick++; } while (tick < (long)(Elapsed.TotalSeconds * fps) && !stopFlag && tick - want < 4);
+                    do { avi.Add(last); if (clean != null && lastClean != null) clean.Add(lastClean); tick++; } while (tick < (long)(Elapsed.TotalSeconds * fps) && !stopFlag && tick - want < 4);
                 }
                 else tick++;
             }
@@ -707,7 +724,7 @@ namespace SnapLite
         }
         static void Discard()
         {
-            if (avi != null) { avi.Abort(); avi = null; } gifFrames = null;
+            if (avi != null) { avi.Abort(); avi = null; } gifFrames = null; if (clean != null) { clean.Abort(); clean = null; } try { File.Delete(tmpClean); } catch { }
             try { File.Delete(tmpAvi); File.Delete(tmpWav); File.Delete(tmpSys); } catch { }
         }
         // Ask before throwing away what was recorded. The recording waits while the question is open, so the question is not in it.
@@ -749,6 +766,8 @@ namespace SnapLite
             if (Settings.VidOpenIn == "editor") EditorForm.ShowVideoSaving();      // the editor is open at once, saying what it is waiting for
             ThreadPool.QueueUserWorkItem(delegate { try { Finish(haveAudio, haveSys); } catch (Exception ex) { Post(delegate { EditorForm.EndVideoSaving(); MessageBox.Show("The recording could not be saved: " + ex.Message, "XL-Capture"); }); } });
         }
+        // why a copy without the pointer could not be made (the video itself is fine; the editor then works with the pointer in the picture)
+        static void CleanLog(string what) { try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "xl-capture-pointer-copy.log"), DateTime.Now.ToString("s") + " " + what + Environment.NewLine); } catch { } }
         static void Post(Action a) { if (Hub.Instance != null) { try { Hub.Instance.BeginInvoke(a); } catch { } } }
 
         static void Finish(bool haveAudio, bool haveSys)
@@ -783,8 +802,40 @@ namespace SnapLite
                 }
                 try { File.Delete(tmpAvi); File.Delete(tmpWav); File.Delete(tmpSys); if (mix != null) File.Delete(mix); } catch { }
                 // the cursor's path beside the video, for the video editor's cursor effects
-                try { if (cursorLog != null && cursorLog.Length > 0) File.WriteAllText(CursorTrack.FileFor(final), cursorLog.ToString()); } catch { }
-                cursorLog = null;
+                // with the pointer's pictures and how XL-Capture drew it, for the copy without the pointer
+                bool keepClean = clean != null && ok && shapeLines != null && shapeLines.Length > 0;
+                try
+                {
+                    if (cursorLog != null && cursorLog.Length > 0)
+                    {
+                        var head = new StringBuilder();
+                        if (keepClean) head.Append("#fx hl=").Append(Settings.VidHighlight ? 1 : 0).Append(" cl=").Append(Settings.VidClick ? 1 : 0).Append(" hc=").Append(Settings.VidHighlightColor.ToArgb()).Append(" cc=").Append(Settings.VidClickColor.ToArgb())
+                            .Append(" dpi=").Append(Dpi.F(1f).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)).Append('\n').Append(shapeLines);
+                        File.WriteAllText(CursorTrack.FileFor(final), head.ToString() + cursorLog.ToString());
+                    }
+                }
+                catch { }
+                cursorLog = null; shapeLines = null;
+                var cleanAvi = clean; clean = null; string cleanTmp = tmpClean, cleanFinal = final; int cw = area.Width, ch = area.Height;
+                if (cleanAvi != null && !keepClean) { cleanAvi.Abort(); cleanAvi = null; try { File.Delete(cleanTmp); } catch { } }
+                if (cleanAvi != null)
+                {
+                    // the copy without the pointer is made after the editor opens, so the wait after Stop stays the same
+                    ThreadPool.QueueUserWorkItem(delegate
+                    {
+                        try
+                        {
+                            cleanAvi.Finish(null, 0); string target = CursorTrack.CleanFor(cleanFinal), part = Path.Combine(Path.GetTempPath(), "xl-capture-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".clean.mp4");      // the Windows encoder may not write into a hidden folder: made in the temp folder, then moved
+                            var hid = Directory.CreateDirectory(Path.GetDirectoryName(target)); hid.Attributes |= System.IO.FileAttributes.Hidden;
+                            string e2; bool done = MediaBridge.Fast(cleanTmp, part, cw, ch, 15, false, out e2) || MediaBridge.Mp4(cleanTmp, null, part, cw, ch, 15, delegate(double pc) { }, out e2);
+                            if (done) { if (File.Exists(target)) File.Delete(target); File.Move(part, target); MediaStore.Forget(cleanFinal); }
+                            Mark("copy without the pointer: " + done);
+                            if (!done) CleanLog("not converted: " + e2);
+                        }
+                        catch (Exception ex) { CleanLog(ex.ToString()); }
+                        try { File.Delete(cleanTmp); } catch { }
+                    });
+                }
             }
             LibraryStore.Touch(final);
             string saved = final;

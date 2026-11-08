@@ -287,6 +287,51 @@ namespace SnapLite
         }
 
         public static Point CursorPos { get { var ci = new CURSORINFO { cbSize = Marshal.SizeOf(typeof(CURSORINFO)) }; GetCursorInfo(ref ci); return new Point(ci.pt.X, ci.pt.Y); } }
+        // the pointer's position and its picture's handle (Zero when the pointer is hidden)
+        public static IntPtr CursorNow(out Point pos)
+        {
+            var ci = new CURSORINFO { cbSize = Marshal.SizeOf(typeof(CURSORINFO)) };
+            if (!GetCursorInfo(ref ci)) { pos = Point.Empty; return IntPtr.Zero; }
+            pos = new Point(ci.pt.X, ci.pt.Y); return (ci.flags & 1) == 0 ? IntPtr.Zero : ci.hCursor;
+        }
+        // the pointer's picture with its transparency, worked out by drawing it on black and on white; the parts that invert the screen (the text I-beam) come out black
+        public static Bitmap CursorPicture(IntPtr h, out int hx, out int hy)
+        {
+            ICONINFO ii; hx = hy = 0; int size = 32;
+            if (GetIconInfo(h, out ii))
+            {
+                hx = ii.xHotspot; hy = ii.yHotspot;
+                try
+                {
+                    var bm = ii.hbmColor != IntPtr.Zero ? ii.hbmColor : ii.hbmMask;
+                    using (var b = Image.FromHbitmap(bm)) size = Math.Max(b.Width, ii.hbmColor != IntPtr.Zero ? b.Height : b.Height / 2);
+                }
+                catch { }
+                if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask); if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
+            }
+            size = Math.Max(8, Math.Min(256, size));
+            Func<Color, Bitmap> on = delegate(Color bg)
+            {
+                var b = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+                using (var g = Graphics.FromImage(b)) { g.Clear(bg); IntPtr dc = g.GetHdc(); try { DrawIconEx(dc, 0, 0, h, 0, 0, 0, IntPtr.Zero, 3); } finally { g.ReleaseHdc(dc); } }
+                return b;
+            };
+            using (var black = on(Color.Black)) using (var white = on(Color.White))
+            {
+                var o = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+                for (int y = 0; y < size; y++)
+                    for (int x = 0; x < size; x++)
+                    {
+                        Color k = black.GetPixel(x, y), w = white.GetPixel(x, y);
+                        int a = 255 - ((w.R - k.R) + (w.G - k.G) + (w.B - k.B)) / 3;
+                        if (w.R + w.G + w.B < k.R + k.G + k.B - 30) { o.SetPixel(x, y, Color.Black); continue; }      // inverts the screen
+                        if (a <= 2) continue;
+                        a = Math.Min(255, a); Func<int, int> un = v => Math.Min(255, v * 255 / a);
+                        o.SetPixel(x, y, Color.FromArgb(a, un(k.R), un(k.G), un(k.B)));
+                    }
+                return o;
+            }
+        }
 
         public static void MouseWheel(int notches)
         {

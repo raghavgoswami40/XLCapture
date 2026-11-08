@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
@@ -67,6 +67,7 @@ namespace SnapLite
             if (args.Length >= 1 && args[0] == "--pump-probe") return DevChecks.PumpProbe(args);
             if (args.Length >= 1 && args[0] == "--video-timing-test") return DevChecks.VideoTimingTest(args);
             if (args.Length >= 1 && args[0] == "--video-editor-test") return DevChecks.VideoEditorTest(args);
+            if (args.Length >= 1 && args[0] == "--library-timing") return DevChecks.LibraryTiming(args);
             if (args.Length >= 1 && args[0] == "--video-studio-test") return DevChecks.VideoStudioTest(args);
             if (args.Length >= 1 && args[0] == "--theme-shot") return DevChecks.ThemeShot(args);
             if (args.Length >= 1 && args[0] == "--stitch-test") return DevChecks.StitchTest(args);
@@ -95,6 +96,7 @@ namespace SnapLite
                 var files = args.Where(a => File.Exists(a)).ToList();
                 if (!tray) Native.WithDpi(false, delegate { hub.Show(); });
                 foreach (var f in files) { try { var e = Path.GetExtension(f).ToLowerInvariant(); if (e == ".mp4" || e == ".avi") EditorForm.ShowVideo(f); else EditorForm.Show(EditorForm.LoadAny(f)); } catch { } }
+                ThumbCache.Warm();      // pictures for the Library, made quietly in the background
                 Application.Run();
             }
             return 0;

@@ -1,4 +1,4 @@
-// The video editor window, laid out like Camtasia's (studied with REA): a tool rail on the left (Media, Annotations, Transitions, Animations,
+﻿// The video editor window, laid out like Camtasia's (studied with REA): a tool rail on the left (Media, Annotations, Transitions, Animations,
 // Cursor effects, Audio, Visual effects) with the chosen tool's panel beside it, the canvas in the middle with the playback controls under it,
 // the properties of what is selected on the right, and the timeline along the bottom with its own toolbar. Export makes an MP4.
 using System;
@@ -23,7 +23,7 @@ namespace SnapLite
         readonly List<RailButton> railBtns = new List<RailButton>(); string tool = "media";
         readonly ToolTip tips = new ToolTip { ShowAlways = true };
         readonly List<string> undo = new List<string>(), redo = new List<string>(); bool dirty; DateTime lastPush; string lastPushKey;
-        readonly PreviewFrames frames = new PreviewFrames(); readonly Timer tick = new Timer { Interval = 33 }; bool playing; WavePlayer audio; Stopwatch clock = new Stopwatch(); double playFrom; long mixedFrames;
+        readonly PreviewFrames frames = new PreviewFrames(); bool playing; WavePlayer audio; Playback play; double playFrom; long mixedFrames; double uiT; int uiPending;
         volatile bool mediaChanged; List<VClip> clipboard = new List<VClip>();
 
         // ------------------------------------------------------------ opening
@@ -161,7 +161,7 @@ namespace SnapLite
             timeline.BeforeChange += delegate { Push("timeline"); };
             timeline.Changed += delegate { Changed(); };
             timeline.Live += delegate { canvas.Interim(); UpdateTime(); };
-            timeline.SelectionChanged += delegate { canvas.EndEdit(true); canvas.Selected = timeline.Selected; canvas.SelectedZoom = timeline.SelectedZoom; canvas.Invalidate(); BuildPropsSoon(); };      // the click shows at once; the properties follow
+            timeline.SelectionChanged += delegate { if (zoomBox != null && !zoomBox.IsDisposed) zoomBox.Invalidate(); canvas.EndEdit(true); canvas.Selected = timeline.Selected; canvas.SelectedZoom = timeline.SelectedZoom; canvas.Invalidate(); BuildPropsSoon(); };      // the click shows at once; the properties follow
             timeline.ClipMenu += ClipMenu; timeline.TrackMenu += TrackMenu; timeline.DropItem += DropItem;
             canvas.Project = () => project; canvas.Time = () => timeline.Time; canvas.Frames = frames;
             canvas.BeforeChange += delegate(string key) { Push(key); };
@@ -176,11 +176,10 @@ namespace SnapLite
                 if (c.Runs != null && c.Runs.Count == runs.Count && c.Runs.Zip(runs, (a, b) => a.Text == b.Text && a.SameStyle(b)).All(x => x)) return;      // nothing changed
                 Push("text"); c.Runs = runs; c.Text = VRender.PlainOf(runs); Changed();
             };
-            tick.Tick += delegate { OnTick(); };
             MediaStore.Changed += OnMediaChanged;
             var poll = new Timer { Interval = 400 }; poll.Tick += delegate { if (mediaChanged) { mediaChanged = false; timeline.Invalidate(); canvas.Invalidate(); if (tool == "media") BuildTool(); UpdateTime(); } }; poll.Start();
             FormClosing += delegate(object s, FormClosingEventArgs e) { if (!ConfirmClose()) e.Cancel = true; };
-            FormClosed += delegate { StopPlay(); MediaStore.Changed -= OnMediaChanged; poll.Dispose(); tick.Dispose(); frames.Dispose(); Open.Remove(this); };
+            FormClosed += delegate { StopPlay(); MediaStore.Changed -= OnMediaChanged; poll.Dispose(); frames.Dispose(); Open.Remove(this); };
             AllowDrop = true;
             DragEnter += delegate(object s, DragEventArgs e) { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
             DragDrop += delegate(object s, DragEventArgs e) { if (e.Data.GetDataPresent(DataFormats.FileDrop)) foreach (var f in (string[])e.Data.GetData(DataFormats.FileDrop)) AddToBin(f); };
@@ -261,6 +260,8 @@ namespace SnapLite
         // undo: the whole project as text before each change (a run of changes to one field within a moment counts as one)
         void Push(string key)
         {
+            if (playing) StopPlay();      // playing works from a copy: an edit pauses it
+
             if (key == lastPushKey && (DateTime.Now - lastPush).TotalMilliseconds < 900 && key != "timeline" && key != "track") { lastPush = DateTime.Now; return; }
             undo.Add(project.ToJson()); if (undo.Count > 200) undo.RemoveAt(0); redo.Clear(); lastPush = DateTime.Now; lastPushKey = key;
         }
@@ -378,8 +379,8 @@ namespace SnapLite
                 case VKind.Spotlight: c.W = 460 * u; c.H = 300 * u; c.X = -project.Width * 0.2; break;
                 case VKind.Box: c.W = 520 * u; c.H = 260 * u; c.Color = Color.FromArgb(0xFF, 0x3B, 0x30).ToArgb(); c.Thickness = Math.Max(3, Math.Round(project.Width / 320.0)); c.TransIn = c.TransOut = ""; c.Length = 3; break;
                 case VKind.SlideCallout:
-                    c.Runs = new List<VRun> { new VRun { Text = "Heading", Bold = true, Scale = CalloutEditor.HeadingScale }, new VRun { Text = "\nYour text here" } };
-                    c.Text = "Heading\nYour text here"; c.FontName = "Segoe UI"; c.Bold = false; c.FontSize = 32 * 4 / 3.0 * project.Width / 1920; c.Fill = Color.FromArgb(0xE3, 0x19, 0x37).ToArgb(); c.TextColor = Color.White.ToArgb();
+                    c.Runs = new List<VRun> { CoType.TitleRun("Heading"), new VRun { Text = "\n" + CoType.Bullet + "Your text here" } };
+                    c.Text = "Heading\n" + CoType.Bullet + "Your text here"; c.FontName = CoType.Body; c.Bold = false; c.FontSize = 32 * 4 / 3.0 * project.Width / 1920; c.Fill = Color.FromArgb(0xE3, 0x19, 0x37).ToArgb(); c.TextColor = Color.White.ToArgb();
                     c.Y = -project.Height * 0.3; c.TransIn = c.TransOut = ""; c.Length = VRender.CalloutLength(project, c); break;
             }
             return c;
@@ -391,8 +392,30 @@ namespace SnapLite
             tool = key; foreach (var b in railBtns) { b.Selected = (string)b.Tag == key; b.Invalidate(); }
             BuildTool();
         }
+        ZoomPanBox zoomBox;
+        // the video the Zoom-n-Pan panel works on: the selected one when the playhead is over it, else the top video under the playhead
+        VClip ZoomTarget()
+        {
+            if (project == null) return null; double t = timeline.Time; var c = timeline.Selected;
+            if (c != null && c.Kind == VKind.Media && t >= c.Start - 0.001 && t <= c.End + 0.001) { var m = MediaStore.Get(c.File); if (m != null && m.HasVideo) return c; }
+            for (int i = project.Tracks.Count - 1; i >= 0; i--) { var tr = project.Tracks[i]; if (tr.Hidden) continue; foreach (var o in tr.Clips) if (o.Kind == VKind.Media && t >= o.Start && t < o.End) { var m = MediaStore.Get(o.File); if (m != null && m.HasVideo) return o; } }
+            return null;
+        }
+        // the zoom the panel changes, as in Camtasia: the one over the playhead, else a new one ending at the playhead that starts from what is shown there
+        VZoom ZoomAtPlayhead(VClip c)
+        {
+            double local = Math.Max(0, Math.Min(c.Length, timeline.Time - c.Start));
+            var over = c.Zooms.FirstOrDefault(o => local >= o.At - 0.001 && local <= o.End + 0.001); if (over != null) return over;
+            double prevEnd = c.Zooms.Where(o => o.End <= local + 0.001).Select(o => o.End).DefaultIfEmpty(0).Max(), nextAt = c.Zooms.Where(o => o.At >= local - 0.001).Select(o => o.At).DefaultIfEmpty(c.Length).Min();
+            double zAt = Math.Max(prevEnd, local - VZoom.DefaultLen), zEnd = local;
+            if (zEnd - zAt < VTrans.Frame) { zAt = local; zEnd = Math.Min(nextAt, local + VZoom.DefaultLen); }
+            if (zEnd - zAt < VTrans.Frame) { Say("There is no room for a zoom here."); return null; }
+            double s, cx, cy; VRender.ZoomAt(c, local, out s, out cx, out cy);
+            var z = new VZoom { At = zAt, Len = zEnd - zAt, Scale = s, Cx = cx, Cy = cy }; c.Zooms.Add(z); c.Zooms.Sort((a, b) => a.At.CompareTo(b.At)); return z;
+        }
         void BuildTool()
         {
+            zoomBox = null;
             toolFlow.SuspendLayout();
             foreach (Control c in toolFlow.Controls.Cast<Control>().ToList()) c.Dispose();
             toolFlow.Controls.Clear();
@@ -415,26 +438,46 @@ namespace SnapLite
                     foreach (var k in new[] { VKind.Callout, VKind.Text, VKind.Keystroke, VKind.Arrow, VKind.Rect, VKind.Ellipse, VKind.Highlight, VKind.Blur, VKind.Spotlight }) Tile("anno:" + k, VKind.Name(k), AnnoIcon(k), w);
                     break;
                 case "transitions":
-                    Head("Transitions", w); Note("Drag onto the start or the end of a clip. Double-click to put it on both ends of the selected clip.", w);
+                    Head("Transitions", w); Note("Drag onto the start or the end of a clip; between two clips that touch, it goes across the cut. Double-click to put it on both ends of the selected clip. Drag its edge on the timeline to change its length.", w);
                     foreach (var t in new[] { new[] { "fade", "Fade" }, new[] { "slide-left", "Slide from left" }, new[] { "slide-right", "Slide from right" }, new[] { "slide-up", "Slide up" }, new[] { "wipe", "Wipe" }, new[] { "zoom", "Zoom" }, new[] { "pop", "Pop" } }) Tile("trans:" + t[0], t[1], Ic.Layers, w);
-                    ActionButton("Remove the selected clip's transitions", w, delegate { var c = Sel(); if (c == null) return; Push("trans"); c.TransIn = c.TransOut = ""; Changed(); });
+                    ActionButton("Remove the selected clip's transitions", w, delegate { var c = Sel(); if (c == null) return; Push("trans"); VTrans.Remove(project, c, true); VTrans.Remove(project, c, false); timeline.SelTrans = null; Changed(); });
                     break;
                 case "animations":
-                    Head("Zoom-n-Pan", w); Note("Adds a zoom on the selected video at the playhead. Click its arrow on the timeline, then drag the frame on the canvas to choose what it shows.", w);
+                {
+                    Head("Zoom-n-Pan", w); Note("As in Camtasia: put the playhead where the zoom should end, then drag the frame on this copy of the video, or its corners to zoom in or out (the mouse wheel zooms too). It adds a zoom ending at the playhead, or changes the one already there.", w);
+                    zoomBox = new ZoomPanBox { Size = new Size(w, (int)(w * 0.62)), Margin = Dpi.P(0, 0, 0, 8), Frames = frames, Clip = ZoomTarget, Time = () => timeline.Time };
+                    VZoom editing = null; VClip editingClip = null;
+                    zoomBox.Begin += delegate
+                    {
+                        var c = ZoomTarget(); editing = null; editingClip = c; if (c == null) return;
+                        Push("zoompanel"); editing = ZoomAtPlayhead(c);
+                        if (editing != null) { timeline.Selected = c; timeline.SelectedZoom = editing; canvas.Selected = c; canvas.SelectedZoom = null; }
+                    };
+                    zoomBox.Changing += delegate(double zs, double zx, double zy) { if (editing == null) return; editing.Scale = zs; editing.Cx = zx; editing.Cy = zy; MarkDirty(); canvas.Invalidate(); timeline.Invalidate(); };
+                    zoomBox.Done += delegate { if (editing == null) return; Changed(); Say("Zoom-n-Pan at " + (editing.Scale * 100).ToString("0") + "%, ending at " + VTimeline.Clock(editingClip.Start + editing.End) + ". Drag the arrow's ends on the timeline to change its timing."); editing = null; };
+                    toolFlow.Controls.Add(zoomBox); toolFlow.SetFlowBreak(zoomBox, true);
                     foreach (var z in new[] { 1.5, 2.0, 3.0 }) { var zz = z; Tile("zoom:" + zz.ToString(System.Globalization.CultureInfo.InvariantCulture), "Zoom to " + (zz * 100) + "%", Ic.ZoomIn, w); }
                     Tile("zoom:1", "Zoom back out", Ic.ZoomOut, w);
                     Head("Behaviors", w); Note("How the selected annotation comes in and goes out.", w);
                     foreach (var t in new[] { new[] { "fade", "Fade" }, new[] { "pop", "Pop up" }, new[] { "slide-left", "Slide in" }, new[] { "slide-up", "Fly up" }, new[] { "wipe", "Reveal" }, new[] { "zoom", "Scale" } }) Tile("beh:" + t[0], t[1], Ic.Wand, w);
                     break;
+                }
                 case "cursor":
                 {
                     Head("Cursor effects", w);
                     var c = Sel(); var m = c != null && c.Kind == VKind.Media ? MediaStore.Get(c.File) : null;
                     if (m == null) Note("Select a video on the timeline first.", w);
                     else if (m.Cursor == null) Note("This video has no cursor path. Recordings made with this version of XL-Capture keep one, so their cursor can be highlighted, magnified and its clicks shown.", w);
+                    else if (m.OwnPointer)
+                    {
+                        Note("For the selected video. XL-Capture draws this recording's pointer, so you can hide it, resize it or change its effects. Its size and colours are in the properties.", w);
+                        Check("Show the pointer", !c.PointerHidden, v => c.PointerHidden = !v, w);
+                        Check("Highlight", HighlightOn(m, c), v => SetHighlight(m, c, v), w); Check("Click animation", ClicksOn(m, c), v => SetClicks(m, c, v), w);
+                        Check("Magnify around the cursor", c.CursorMagnify, v => c.CursorMagnify = v, w);
+                    }
                     else
                     {
-                        Note("For the selected video.", w);
+                        Note("For the selected video. Its pointer is part of the picture, so it cannot be hidden or resized; recordings made with this version keep a copy without it.", w);
                         Check("Highlight the cursor", c.CursorHighlight, v => c.CursorHighlight = v, w); Check("Show clicks as rings", c.ClickRings, v => c.ClickRings = v, w); Check("Magnify around the cursor", c.CursorMagnify, v => c.CursorMagnify = v, w);
                     }
                     break;
@@ -477,6 +520,13 @@ namespace SnapLite
             cb.CheckedChanged += delegate { Push("check:" + text); set(cb.Checked); MarkDirty(); canvas.Invalidate(); timeline.Invalidate(); };
             toolFlow.Controls.Add(cb); toolFlow.SetFlowBreak(cb, true);
         }
+        // XL-Capture's own highlight and click animation on a pointer the editor draws: on as recorded unless turned off, or turned on when the recording had them off
+        static bool HighlightOn(MediaEntry m, VClip c) { return (m.Cursor.RecHighlight && !c.HighlightOff) || c.CursorHighlight; }
+        static void SetHighlight(MediaEntry m, VClip c, bool v) { if (m.Cursor.RecHighlight) { c.HighlightOff = !v; c.CursorHighlight = false; } else c.CursorHighlight = v; }
+        static bool ClicksOn(MediaEntry m, VClip c) { return (m.Cursor.RecClicks && !c.ClicksOff) || c.ClickRings; }
+        static void SetClicks(MediaEntry m, VClip c, bool v) { if (m.Cursor.RecClicks) { c.ClicksOff = !v; c.ClickRings = false; } else c.ClickRings = v; }
+        // where a zoom may go on its clip: after the one before it and before the next, inside the clip
+        static void ZoomRoom(VClip c, VZoom z, out double lo, out double hi) { lo = 0; hi = c.Length; foreach (var o in c.Zooms) { if (o == z) continue; if (o.At < z.At) lo = Math.Max(lo, o.End); else hi = Math.Min(hi, o.At); } }
         VClip Sel() { var c = timeline.Selected; if (c == null) Say("Select a clip on the timeline first."); return c; }
 
         // something from a panel (or a file) dropped on the timeline (track, time, clip under the pointer) or double-clicked (-1, playhead, null)
@@ -494,9 +544,15 @@ namespace SnapLite
                 {
                     if (target == null) { Say("Drop a transition on a clip, or select a clip first."); return; }
                     if (VKind.Animates(target.Kind)) { Say("This annotation has its own animation."); return; }
-                    Push("trans"); bool start = under == null || timeline.NearStart(under, Cursor.Position);
-                    if (under == null) { target.TransIn = target.TransOut = arg; } else if (start) target.TransIn = arg; else target.TransOut = arg;
-                    Select(target); Changed(); Say("Transition added. Change its length in the properties."); break;
+                    // as in Camtasia: on the end of the clip it was dropped nearer to (across the cut when another clip touches that end), or on both ends of the selected clip
+                    Push("trans"); Select(target);
+                    if (under == null) { VTrans.Add(project, target, true, arg); VTrans.Add(project, target, false, arg); }
+                    else
+                    {
+                        bool start = timeline.NearStart(under, Cursor.Position); VTrans.Add(project, target, start, arg);
+                        if (start && VTrans.SpansIn(project, target)) { timeline.SelTrans = VTrans.Neighbour(project, target, false); timeline.SelTransStart = false; } else { timeline.SelTrans = target; timeline.SelTransStart = start; }
+                    }
+                    Changed(); Say("Transition added. Drag its edge on the timeline to change its length; Delete removes it."); break;
                 }
                 case "beh":
                     if (target == null || !VKind.IsAnnotation(target.Kind)) { Say("Select an annotation first."); return; }
@@ -508,8 +564,21 @@ namespace SnapLite
                     double local = Math.Max(0, Math.Min(target.Length - 0.1, (under != null ? t : timeline.Time) - target.Start)); double scale = double.Parse(arg, System.Globalization.CultureInfo.InvariantCulture);
                     double s, cx, cy; VRender.ZoomAt(target, local, out s, out cx, out cy);
                     var m = MediaStore.Get(target.File); PointF cur; if (scale > 1 && m != null && m.Cursor != null && m.Cursor.At(target.SrcAt(local), out cur)) { cx = cur.X / m.Size.Width; cy = cur.Y / m.Size.Height; }
-                    Push("zoom"); var z = new VZoom { At = local, Len = 0.8, Scale = scale, Cx = cx, Cy = cy }; target.Zooms.Add(z); target.Zooms.Sort((a, b) => a.At.CompareTo(b.At));
-                    Select(target); timeline.SelectedZoom = z; canvas.SelectedZoom = z; Changed(); Say("Zoom added. Drag the frame on the canvas to choose what it shows."); break;
+                    // as in Camtasia: an animation already over the playhead is changed rather than another put on top of it; a new one ends at the playhead and
+                    // leads in from up to a second before it (no further back than the animation before it); right at the start of the clip it runs forwards instead
+                    var over = target.Zooms.FirstOrDefault(o => local >= o.At - 0.001 && local <= o.End + 0.001);
+                    if (over != null)
+                    {
+                        Push("zoom"); over.Scale = scale; if (scale <= 1.001) { over.Cx = over.Cy = 0.5; } Select(target); timeline.SelectedZoom = over; canvas.SelectedZoom = over; Changed();
+                        Say("There is already a zoom here, so it was changed to " + (scale * 100).ToString("0") + "%. Zooms cannot sit on top of each other."); break;
+                    }
+                    double prevEnd = target.Zooms.Where(o => o.End <= local + 0.001).Select(o => o.End).DefaultIfEmpty(0).Max(), nextAt = target.Zooms.Where(o => o.At >= local - 0.001).Select(o => o.At).DefaultIfEmpty(target.Length).Min();
+                    double zAt = Math.Max(prevEnd, local - VZoom.DefaultLen), zEnd = local;
+                    if (zEnd - zAt < VTrans.Frame) { zAt = local; zEnd = Math.Min(nextAt, local + VZoom.DefaultLen); }
+                    if (zEnd - zAt < VTrans.Frame) { Say("There is no room for a zoom here."); break; }
+                    double s1, cx1, cy1; VRender.ZoomAt(target, zEnd, out s1, out cx1, out cy1); if (scale > 1 && m != null && m.Cursor != null && m.Cursor.At(target.SrcAt(zEnd), out cur)) { cx = cur.X / m.Size.Width; cy = cur.Y / m.Size.Height; } else if (scale <= 1.001) { cx = cy = 0.5; }
+                    Push("zoom"); var z = new VZoom { At = zAt, Len = zEnd - zAt, Scale = scale, Cx = cx, Cy = cy }; target.Zooms.Add(z); target.Zooms.Sort((a, b) => a.At.CompareTo(b.At));
+                    Select(target); timeline.SelectedZoom = z; canvas.SelectedZoom = z; Changed(); Say("Zoom added, ending at the playhead. Drag the frame on the canvas to choose what it shows; drag the arrow's ends on the timeline to change its timing."); break;
                 }
                 case "fx":
                 {
@@ -527,7 +596,7 @@ namespace SnapLite
                 }
             }
         }
-        void Select(VClip c) { timeline.Selected = c; timeline.SelectedZoom = null; canvas.Selected = c; canvas.SelectedZoom = null; timeline.EnsureClipVisible(c); }
+        void Select(VClip c) { timeline.Selected = c; timeline.SelectedZoom = null; timeline.SelTrans = null; canvas.Selected = c; canvas.SelectedZoom = null; timeline.EnsureClipVisible(c); }
         // the canvas tools: Select, or draw a Box, or place a Slide-in callout
         void SetCanvasTool(string key)
         {
@@ -577,6 +646,7 @@ namespace SnapLite
         void DeleteSel(bool ripple)
         {
             if (timeline.SelA >= 0 && timeline.SelB > timeline.SelA) { DeleteRange(timeline.SelA, timeline.SelB); return; }
+            if (timeline.SelTrans != null && project.TrackOf(timeline.SelTrans) != null) { Push("trans"); VTrans.Remove(project, timeline.SelTrans, timeline.SelTransStart); timeline.SelTrans = null; Changed(); Say("Transition removed."); return; }
             if (timeline.SelectedZoom != null && timeline.Selected != null) { Push("zoom"); timeline.Selected.Zooms.Remove(timeline.SelectedZoom); timeline.SelectedZoom = null; canvas.SelectedZoom = null; Changed(); return; }
             var c = timeline.Selected; if (c == null) { Say("Select a clip, or Shift+drag on the ruler to choose a range."); return; }
             var tr = project.TrackOf(c); if (tr == null || tr.Lock) return;
@@ -689,7 +759,9 @@ namespace SnapLite
             {
                 PHead("Zoom-n-Pan", w); PNote("Drag the frame on the canvas to choose what the zoom shows. Drag its arrow on the timeline to change when.", w);
                 Num("Zoom %", z.Scale * 100, 100, 800, 0, v => z.Scale = v / 100, w); Num("Centre across %", z.Cx * 100, 0, 100, 0, v => z.Cx = v / 100, w); Num("Centre down %", z.Cy * 100, 0, 100, 0, v => z.Cy = v / 100, w);
-                Num("Takes (seconds)", z.Len, 0, 10, 2, v => z.Len = v, w); Num("Starts at (s into the clip)", z.At, 0, c0.Length, 2, v => z.At = v, w);
+                Choice("Easing", z.Ease ?? VEase.Default, VEase.Codes, VEase.Names, v => z.Ease = v, w);
+                Num("Takes (seconds)", z.Len, 0.03, 10, 2, v => { double lo, hi; ZoomRoom(c0, z, out lo, out hi); z.Len = Math.Max(VTrans.Frame, Math.Min(v, hi - z.At)); }, w);
+                Num("Starts at (s into the clip)", z.At, 0, c0.Length, 2, v => { double lo, hi; ZoomRoom(c0, z, out lo, out hi); z.At = Math.Max(lo, Math.Min(v, hi - z.Len)); }, w);
                 PButton("Remove this zoom", w, delegate { Push("zoom"); c0.Zooms.Remove(z); timeline.SelectedZoom = null; canvas.SelectedZoom = null; Changed(); });
                 PButton("Back to the clip's properties", w, delegate { timeline.SelectedZoom = null; canvas.SelectedZoom = null; BuildProps(); timeline.Invalidate(); canvas.Invalidate(); });
             }
@@ -751,15 +823,26 @@ namespace SnapLite
                 else
                 {
                     PSub(VKind.IsAnnotation(c.Kind) ? "Behavior (in and out)" : "Transitions", w);
-                    Combo("In", c.TransIn, v => c.TransIn = v, w); Num("In takes (s)", c.TransInLen, 0.1, 5, 2, v => c.TransInLen = v, w);
-                    Combo("Out", c.TransOut, v => c.TransOut = v, w); Num("Out takes (s)", c.TransOutLen, 0.1, 5, 2, v => c.TransOutLen = v, w);
+                    Combo(VTrans.SpansIn(project, c) ? "In (across the cut)" : "In", c.TransIn, v => VTrans.SetKind(project, c, true, v), w); Num("In takes (s)", c.TransInLen, 0.03, 10, 2, v => VTrans.SetLen(project, c, true, v), w);
+                    Combo(VTrans.SpansOut(project, c) ? "Out (across the cut)" : "Out", c.TransOut, v => VTrans.SetKind(project, c, false, v), w); Num("Out takes (s)", c.TransOutLen, 0.03, 10, 2, v => VTrans.SetLen(project, c, false, v), w);
                 }
                 if (c.Kind == VKind.Media)
                 {
                     PSub("Speed and sound", w);
                     Num("Speed (x)", c.Speed, 0.1, 8, 2, v => SetSpeed(c, v), w);
                     if (m != null && m.HasAudio) { Num("Volume %", c.Volume * 100, 0, 400, 0, v => c.Volume = v / 100, w); Num("Fade in (s)", c.FadeIn, 0, 30, 1, v => c.FadeIn = v, w); Num("Fade out (s)", c.FadeOut, 0, 30, 1, v => c.FadeOut = v, w); }
-                    if (m != null && m.Cursor != null) { PSub("Cursor effects", w); Bool("Highlight the cursor", c.CursorHighlight, v => c.CursorHighlight = v, w); Bool("Show clicks as rings", c.ClickRings, v => c.ClickRings = v, w); Bool("Magnify around the cursor", c.CursorMagnify, v => c.CursorMagnify = v, w); }
+                    if (m != null && m.Cursor != null && m.OwnPointer)
+                    {
+                        PSub("Cursor", w);
+                        Bool("Show the pointer", !c.PointerHidden, v => c.PointerHidden = !v, w);
+                        Num("Pointer size %", c.PointerSize * 100, 25, 400, 0, v => c.PointerSize = v / 100, w);
+                        Bool("Highlight", HighlightOn(m, c), v => SetHighlight(m, c, v), w);
+                        Colour("Highlight colour", c.HighlightColor != 0 ? c.HighlightColor : m.Cursor.RecHighlightColor, v => c.HighlightColor = v, w);
+                        Bool("Click animation", ClicksOn(m, c), v => SetClicks(m, c, v), w);
+                        Colour("Click colour", c.ClickColor != 0 ? c.ClickColor : m.Cursor.RecClickColor, v => c.ClickColor = v, w);
+                        Bool("Magnify around the cursor", c.CursorMagnify, v => c.CursorMagnify = v, w);
+                    }
+                    else if (m != null && m.Cursor != null) { PSub("Cursor effects", w); Bool("Highlight the cursor", c.CursorHighlight, v => c.CursorHighlight = v, w); Bool("Show clicks as rings", c.ClickRings, v => c.ClickRings = v, w); Bool("Magnify around the cursor", c.CursorMagnify, v => c.CursorMagnify = v, w); }
                     if (c.Zooms.Count > 0) { PSub("Zoom-n-Pan", w); PNote(c.Zooms.Count + (c.Zooms.Count == 1 ? " zoom" : " zooms") + ". Click an arrow on the clip to change it.", w); }
                 }
                 if (c.HasMedia)
@@ -821,11 +904,13 @@ namespace SnapLite
         }
         static readonly string[] TransKeys = { "", "fade", "slide-left", "slide-right", "slide-up", "wipe", "zoom", "pop" };
         static readonly string[] TransNames = { "None", "Fade", "Slide from left", "Slide from right", "Slide up", "Wipe", "Zoom", "Pop" };
-        void Combo(string label, string value, Action<string> set, int w)
+        internal static string[] TransKeysPublic { get { return TransKeys; } } internal static string[] TransNamesPublic { get { return TransNames; } }
+        void Combo(string label, string value, Action<string> set, int w) { Choice(label, value, TransKeys, TransNames, set, w); }
+        void Choice(string label, string value, string[] keys, string[] names, Action<string> set, int w)
         {
             var cb = new ThemedCombo { Width = Dpi.S(140), Font = Theme.Body(9.5f), AccessibleName = label };
-            cb.Items.AddRange(TransNames); cb.SelectedIndex = Math.Max(0, Array.IndexOf(TransKeys, value ?? ""));
-            cb.SelectedIndexChanged += delegate { Push("combo:" + label); set(TransKeys[cb.SelectedIndex]); MarkDirty(); canvas.Invalidate(); timeline.Invalidate(); };
+            cb.Items.AddRange(names); cb.SelectedIndex = Math.Max(0, Array.IndexOf(keys, value ?? ""));
+            cb.SelectedIndexChanged += delegate { Push("combo:" + label); set(keys[cb.SelectedIndex]); MarkDirty(); canvas.Invalidate(); timeline.Invalidate(); };
             Row(label, w, cb);
         }
 
@@ -834,7 +919,7 @@ namespace SnapLite
         {
             timeline.MoveTime(t); if (dragging) canvas.Interim(); else canvas.Invalidate(); UpdateTime();
         }
-        void UpdateTime() { timeLabel.Text = VTimeline.Clock(timeline.Time) + " / " + VTimeline.Clock(project.Duration); }
+        void UpdateTime() { timeLabel.Text = VTimeline.Clock(timeline.Time) + " / " + VTimeline.Clock(project.Duration); if (zoomBox != null && !zoomBox.IsDisposed) zoomBox.Invalidate(); }
         void TogglePlay() { if (playing) StopPlay(); else StartPlay(); }
         void StartPlay()
         {
@@ -842,27 +927,57 @@ namespace SnapLite
             if (timeline.Time >= d - 0.05) timeline.Time = 0;
             canvas.EndEdit(true);
             playFrom = timeline.Time; mixedFrames = 0; playing = true; playBtn.Icon = Ic.Pause; playBtn.Invalidate(); playBtn.AccessibleName = "Pause";
-            var snap = project; double from = playFrom;
-            audio = new WavePlayer(delegate(float[] buf, int n)
+            // what plays is the project as it is now (an edit stops playing), so the drawing threads and the sound read a copy that nothing changes
+            var snap = VProject.FromJson(project.ToJson()); double from = playFrom; int rw, rh; canvas.RenderSize(out rw, out rh);
+            var started = Stopwatch.StartNew(); WavePlayer wp = null;
+            // seconds since the first picture: the sound's own position (what is being heard), or the clock when there is no sound device
+            play = new Playback(snap, from, rw, rh, delegate { var w = wp; double s = started.Elapsed.TotalSeconds; if (w == null) return s; double e = w.Position; return e <= 0 && s > 0.3 ? s : e; });
+            play.Presented += OnPresented; play.Ended += OnPlayEnded;
+            play.Start(); play.WaitReady(800);      // the first pictures are drawn before the sound starts
+            wp = new WavePlayer(delegate(float[] buf, int n)
             {
                 lock (this) { VRender.Mix(snap, from + mixedFrames / (double)AudioDecoder.Rate, buf, n); mixedFrames += n; }
                 return n;
             });
-            if (!audio.Start()) { audio = null; }
-            clock.Restart(); tick.Start();
+            if (!wp.Start()) wp = null;
+            audio = wp; started.Restart(); play.StartPresenting();
         }
+        // a new picture is on screen (called on the presenter thread): the playhead, the time and the canvas follow on the window's own thread, once for however many arrived
+#if DEVCHECKS
+        public readonly List<double> PresentStamps = new List<double>(), UiStamps = new List<double>(); static double Now() { return Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency; }
+#endif
+        void OnPresented(double t)
+        {
+#if DEVCHECKS
+            lock (PresentStamps) PresentStamps.Add(Now());
+#endif
+            uiT = t;
+            if (System.Threading.Interlocked.Exchange(ref uiPending, 1) == 0) { try { BeginInvoke((Action)UiShow); } catch (Exception) { } }
+        }
+        void OnPresentedOld(double t) { uiT = t; if (System.Threading.Interlocked.Exchange(ref uiPending, 1) == 0) { try { BeginInvoke((Action)UiShow); } catch (Exception) { } } }
+        void UiShow()
+        {
+            uiPending = 0; if (!playing || play == null) return;
+#if DEVCHECKS
+            UiStamps.Add(Now());
+#endif
+#if DEVCHECKS
+            long q0 = Stopwatch.GetTimestamp(); canvas.Live = play; timeline.MoveTime(uiT); long q1 = Stopwatch.GetTimestamp(); UpdateTime(); long q2 = Stopwatch.GetTimestamp(); canvas.PresentLive(); long q3 = Stopwatch.GetTimestamp();
+            double f1 = 1000.0 / Stopwatch.Frequency; lock (VRender.Cost) { Add("UI.moveTime", (q1 - q0) * f1); Add("UI.label", (q2 - q1) * f1); Add("UI.canvasPaint", (q3 - q2) * f1); }
+#else
+            canvas.Live = play; timeline.MoveTime(uiT); UpdateTime(); canvas.PresentLive();
+#endif
+        }
+#if DEVCHECKS
+        static void Add(string k, double ms) { double o; VRender.Cost.TryGetValue(k, out o); VRender.Cost[k] = o + ms; }
+#endif
+        void OnPlayEnded() { try { BeginInvoke((Action)delegate { if (!playing) return; StopPlay(); SetTime(project.Duration, false); }); } catch (Exception) { } }
         void StopPlay()
         {
-            if (!playing) return; playing = false; tick.Stop(); if (audio != null) { audio.Dispose(); audio = null; }
+            if (!playing) return; playing = false; canvas.Live = null;
+            var pb = play; play = null; if (pb != null) { pb.Presented -= OnPresented; pb.Ended -= OnPlayEnded; pb.Dispose(); }      // the pictures first: its threads read the sound's position
+            if (audio != null) { audio.Dispose(); audio = null; }
             playBtn.Icon = Ic.Play; playBtn.AccessibleName = "Play"; playBtn.Invalidate(); canvas.Invalidate();
-        }
-        void OnTick()
-        {
-            if (!playing) return;
-            double el = audio != null ? audio.Position : clock.Elapsed.TotalSeconds; if (audio != null && el <= 0 && clock.Elapsed.TotalSeconds > 0.3) el = clock.Elapsed.TotalSeconds;
-            double t = playFrom + el;
-            if (t >= project.Duration) { StopPlay(); SetTime(project.Duration, false); return; }
-            timeline.MoveTime(t); canvas.Invalidate(); UpdateTime();
         }
         void StepFrame(int dir) { if (playing) StopPlay(); SetTime(Math.Max(0, Math.Round(timeline.Time * project.Fps + dir) / project.Fps), false); }
         void JumpClip(int dir)
@@ -917,7 +1032,7 @@ namespace SnapLite
                         Func<VClip, double, Bitmap> get = delegate(VClip c, double src)
                         {
                             var m = MediaStore.Get(c.File); if (m == null) return null; if (m.IsImage) return m.Picture;
-                            var r = new VideoReader(c.File); readers.Add(r); r.Seek(Math.Max(0, src - 0.5)); Bitmap best = null, x;
+                            var r = new VideoReader(m.Pic ?? c.File); readers.Add(r); r.Seek(Math.Max(0, src - 0.5)); Bitmap best = null, x;
                             while ((x = r.Next()) != null) { if (r.Time <= src + 0.001 || best == null) { if (best != null) best.Dispose(); best = x; if (r.Time >= src - 0.001) break; } else { x.Dispose(); break; } }
                             return best;
                         };
@@ -943,6 +1058,43 @@ namespace SnapLite
         internal void SplitForTest() { Split(); }
         internal void UndoForTest() { Undo(); }
         internal void CleanForTest() { dirty = false; }
+        internal void RestoreForTest() { if (WindowState == FormWindowState.Minimized) { WindowState = FormWindowState.Normal; Application.DoEvents(); } }
+        internal bool PlayingForTest { get { return playing; } } internal double TimeForTest { get { return timeline.Time; } } internal void TogglePlayForTest() { TogglePlay(); } internal void EditForTest() { Push("test"); }
+        internal string StateForTest(string tag) { return "STATE " + tag + ": " + WindowState + " " + Size.Width + "x" + Size.Height + " visible=" + Visible + " canvas " + canvas.Width + "x" + canvas.Height + " playing=" + playing; }
+        // how finely the sound device's position advances: sampled every millisecond for a second while silence plays
+        internal string AudioClockProbe()
+        {
+            var wp = new WavePlayer(delegate(float[] buf, int n) { return n; }); if (!wp.Start()) return "CLOCK no sound device";
+            var sw = Stopwatch.StartNew(); var seen = new List<double[]>(); double last = -1;
+            while (sw.ElapsedMilliseconds < 1200) { double pos = wp.Position; if (pos != last) { seen.Add(new double[] { sw.Elapsed.TotalMilliseconds, pos }); last = pos; } System.Threading.Thread.Sleep(1); }
+            wp.Dispose();
+            var steps = new List<double>(); for (int i = 1; i < seen.Count; i++) steps.Add((seen[i][1] - seen[i - 1][1]) * 1000);
+            steps.Sort(); if (steps.Count == 0) return "CLOCK never moved";
+            return string.Format("CLOCK {0} different positions in 1.2 s; step between them: median {1:0.0} ms, largest {2:0.0} ms; position at 1.2 s = {3:0.000} s", seen.Count, steps[steps.Count / 2], steps[steps.Count - 1], seen[seen.Count - 1][1]);
+        }
+        // play for a while the way the Play button does, and say how steadily the pictures arrived
+        internal string PlayTestForTest(double seconds, string tag)
+        {
+            if (WindowState == FormWindowState.Minimized) { WindowState = FormWindowState.Maximized; Application.DoEvents(); }
+            canvas.PaintLog.Clear(); timeline.Time = 0; canvas.Invalidate(); Application.DoEvents(); canvas.PaintLog.Clear(); lock (VRender.Cost) VRender.Cost.Clear(); lock (PresentStamps) PresentStamps.Clear(); UiStamps.Clear();
+            StartPlay(); var sw = Stopwatch.StartNew(); while (sw.Elapsed.TotalSeconds < seconds) { Application.DoEvents(); System.Threading.Thread.Sleep(1); }
+            int dropped = play != null ? play.Dropped : -1; bool interrupted = WindowState == FormWindowState.Minimized; StopPlay(); Application.DoEvents();
+            var log = canvas.PaintLog.ToList();
+            if (interrupted) return tag + ": INTERRUPTED (the window was minimized while playing: something else on this PC minimized it)";
+            if (log.Count < 3) return tag + ": only " + log.Count + " paints";
+            var gaps = new List<double>(); for (int i = 1; i < log.Count; i++) gaps.Add(log[i][0] - log[i - 1][0]); gaps.Sort();
+            double span = (log[log.Count - 1][0] - log[0][0]) / 1000.0, avgCost = log.Average(x => x[2]), maxCost = log.Max(x => x[2]);
+            // how many different pictures of the video were shown (a 15 picture a second recording can show at most 15 a second)
+            var vc = project.AllClips.FirstOrDefault(c => c.Kind == VKind.Media); int distinct = 0;
+            if (vc != null) { var m = MediaStore.Get(vc.File); distinct = log.Select(x => m.FrameIndex(vc.SrcAt(x[1] - vc.Start))).Distinct().Count(); }
+            double shownT = log[log.Count - 1][1] - log[0][1];
+            Func<List<double>, string> spread = delegate(List<double> st) { if (st.Count < 3) return "n/a"; var gg = new List<double>(); for (int i = 1; i < st.Count; i++) gg.Add(st[i] - st[i - 1]); gg.Sort(); return string.Format("{0} events, gap median {1:0.0} 95% {2:0.0} worst {3:0.0} ms", st.Count, gg[gg.Count / 2], gg[(int)(gg.Count * 0.95)], gg[gg.Count - 1]); };
+            List<double> ps; lock (PresentStamps) ps = PresentStamps.ToList(); var us = UiStamps.ToList();
+            Console.WriteLine("PRESENTER " + spread(ps)); Console.WriteLine("WINDOW " + spread(us));
+            { var slow = new List<string>(); for (int i = 1; i < us.Count; i++) if (us[i] - us[i - 1] > 55) slow.Add(((us[i - 1] - us[0]) / 1000).ToString("0.00") + "s:" + (us[i] - us[i - 1]).ToString("0") + "ms"); Console.WriteLine("SLOW window gaps (when:length): " + string.Join(" ", slow)); }
+            lock (VRender.Cost) Console.WriteLine("UI per picture (ms): " + string.Join("  ", VRender.Cost.Where(kv => kv.Key.StartsWith("UI.") || kv.Key.StartsWith("PAINT.")).Select(kv => kv.Key + "=" + (kv.Value / Math.Max(1, us.Count)).ToString("0.0"))));
+            return string.Format("{0}: {1} paints in {2:0.0}s = {3:0.0}/s, gap median {4:0.0} ms, 95% {5:0.0} ms, worst {6:0.0} ms, paint cost avg {7:0.0} ms worst {8:0.0} ms, video pictures shown {9} ({10:0.0}/s), clock advanced {11:0.00}s, pictures never shown {12}", tag, log.Count, span, log.Count / Math.Max(0.001, span), gaps[gaps.Count / 2], gaps[(int)(gaps.Count * 0.95)], gaps[gaps.Count - 1], avgCost, maxCost, distinct, distinct / Math.Max(0.001, span), shownT, dropped);
+        }
         internal void CanvasToolForTest(string k) { SetCanvasTool(k); }
         internal VCanvas CanvasForTest { get { return canvas; } }
         // how long the canvas, the timeline and the properties take to draw (ms each), and one canvas drag step (a move plus its redraw)
@@ -1145,7 +1297,7 @@ namespace SnapLite
         public void EndEdit(bool commit)
         {
             if (editor == null) return; var e = editor; editor = null;
-            var runs = commit ? e.ReadRuns() : null;
+            var runs = commit ? CoType.Enforce(e.ReadRuns()) : null;
             Controls.Remove(e.Bar); Controls.Remove(e.Host); e.Dispose();
             if (runs != null && TextEdited != null) TextEdited(e.Clip, runs);
             Invalidate(); Focus();
@@ -1161,6 +1313,34 @@ namespace SnapLite
             base.OnDragDrop(e); var s = e.Data.GetData(DataFormats.StringFormat) as string; if (s == null || !s.StartsWith("anno:") || Create == null) return;
             Create(s.Substring(5), new RectangleF(ToProject(PointToClient(new Point(e.X, e.Y))), SizeF.Empty));
         }
+        public Playback Live;      // while playing: the pictures come from here, already drawn
+        bool DrawLiveTimed(Graphics g, RectangleF fr)
+        {
+#if DEVCHECKS
+            long a = Stopwatch.GetTimestamp(); bool ok = Live.Draw(g, fr); double ms = (Stopwatch.GetTimestamp() - a) * 1000.0 / Stopwatch.Frequency; lock (VRender.Cost) { double o; VRender.Cost.TryGetValue("PAINT.blit", out o); VRender.Cost["PAINT.blit"] = o + ms; } return ok;
+#else
+            return Live.Draw(g, fr);
+#endif
+        }
+        // show the playing picture now: only its own area is painted again, and at once (the margins round it never change while playing)
+        public void PresentLive()
+        {
+            if (Live == null || !IsHandleCreated || Project() == null) return;
+            // one GDI copy of the picture to the window (the paint cycle would copy it twice, through a buffer as big as the window)
+            var fr = Frame(); if (!Live.Fits(fr)) { Invalidate(); Update(); return; }
+#if DEVCHECKS
+            var sw0 = Stopwatch.StartNew(); long st = Stopwatch.GetTimestamp();
+#endif
+            using (var g = CreateGraphics()) Live.Draw(g, fr);
+#if DEVCHECKS
+            PaintLog.Add(new double[] { st * 1000.0 / Stopwatch.Frequency, Time(), sw0.Elapsed.TotalMilliseconds });
+#endif
+        }
+        // the size the project's pictures are drawn at for the canvas as it is now (the size they are shown at, up to 2560 across)
+        public void RenderSize(out int rw, out int rh)
+        {
+            var p = Project(); var fr = Frame(); int bw = Math.Max(2, (int)Math.Round(fr.Width)), bh = Math.Max(2, (int)Math.Round(fr.Height)); rw = Math.Min(bw, 2560); rh = Math.Max(2, bh * rw / bw);
+        }
         Bitmap buf; bool draft; readonly Timer settle = new Timer { Interval = 160 };
         // while something is being dragged the preview is drawn quickly, and once more properly a moment after it stops
         public void Interim() { draft = true; settle.Stop(); settle.Start(); Invalidate(); }
@@ -1175,16 +1355,28 @@ namespace SnapLite
         PointF ToScreen(PointF pp) { var f = Frame(); float k = f.Width / Project().Width; return new PointF(f.X + pp.X * k, f.Y + pp.Y * k); }
         PointF ToProject(Point sp) { var f = Frame(); float k = f.Width / Project().Width; return new PointF((sp.X - f.X) / k, (sp.Y - f.Y) / k); }
 
+#if DEVCHECKS
+        protected override void OnPaint(PaintEventArgs e) { try { PaintCore(e); } catch (Exception ex) { Console.WriteLine("PAINT EXCEPTION " + ex); throw; } }
+        void PaintCore(PaintEventArgs e)
+#else
         protected override void OnPaint(PaintEventArgs e)
+#endif
         {
-            var g = e.Graphics; g.Clear(BackColor); var p = Project(); if (p == null) return;
-            var fr = Frame(); int bw = Math.Max(2, (int)Math.Round(fr.Width)), bh = Math.Max(2, (int)Math.Round(fr.Height));
+#if DEVCHECKS
+            var swPaint = Stopwatch.StartNew(); long stamp0 = Stopwatch.GetTimestamp();
+#endif
+            var g = e.Graphics; var p = Project(); if (p == null) { g.Clear(BackColor); return; }
+            var fr = Frame();
+            // playing: the picture covers its area, so only the margins are cleared (and only when this paint reaches them)
+            bool livePaint = Live != null && !(Selected != null && SelectedZoom != null);
+            if (!livePaint || !RectangleF.Inflate(fr, 2, 2).Contains(e.ClipRectangle)) g.Clear(BackColor); int bw = Math.Max(2, (int)Math.Round(fr.Width)), bh = Math.Max(2, (int)Math.Round(fr.Height));
             // the preview is drawn at the size it is shown, so it goes to the screen without being scaled again (scaling is GDI+'s slowest step)
             int rw = Math.Min(bw, 2560), rh = Math.Max(2, bh * rw / bw);
             if (buf == null || buf.Width != rw || buf.Height != rh) { if (buf != null) buf.Dispose(); buf = new Bitmap(rw, rh, System.Drawing.Imaging.PixelFormat.Format32bppPArgb); }
             double t = Time();
             bool zoomEdit = Selected != null && SelectedZoom != null && Selected.Zooms.Contains(SelectedZoom);
             if (zoomEdit) DrawZoomEditor(g, p, fr);
+            else if (Live != null && DrawLiveTimed(g, fr)) { }      // playing: the picture was drawn ahead of time on another thread
             else
             {
 #if DEVCHECKS
@@ -1213,7 +1405,13 @@ namespace SnapLite
                 using (var pen = new Pen(Color.FromArgb(0xFF, 0x3B, 0x30), Math.Max(2f, (float)Math.Round(p.Width / 320.0) * K)) { DashCap = DashCap.Round, StartCap = LineCap.Round, EndCap = LineCap.Round }) { pen.DashPattern = new[] { 0.001f, 2.2f }; g.DrawRectangle(pen, r.X, r.Y, r.Width, r.Height); }
             }
             Frames.AfterPaint();
+#if DEVCHECKS
+            PaintLog.Add(new double[] { stamp0 * 1000.0 / Stopwatch.Frequency, Time(), swPaint.Elapsed.TotalMilliseconds });
+#endif
         }
+#if DEVCHECKS
+        public readonly List<double[]> PaintLog = new List<double[]>();      // when each paint started (ms), the timeline time it showed, and how long it took (ms)
+#endif
         RectangleF SelBox() { var b = VRender.BoxOf(Project(), Selected); var a = ToScreen(b.Location); var z = ToScreen(new PointF(b.Right, b.Bottom)); return RectangleF.FromLTRB(a.X, a.Y, z.X, z.Y); }
         PointF[] ArrowEnds() { var p = Project(); return new[] { ToScreen(new PointF((float)(p.Width / 2.0 + Selected.X), (float)(p.Height / 2.0 + Selected.Y))), ToScreen(new PointF((float)(p.Width / 2.0 + Selected.X2), (float)(p.Height / 2.0 + Selected.Y2))) }; }
         void DrawHandles(Graphics g, VProject p)
@@ -1230,7 +1428,7 @@ namespace SnapLite
         RectangleF zoomPic;
         void DrawZoomEditor(Graphics g, VProject p, RectangleF fr)
         {
-            var c = Selected; var m = MediaStore.Get(c.File); double src = c.SrcAt(SelectedZoom.At); var bmp = Frames.Get(c, src);
+            var c = Selected; var m = MediaStore.Get(c.File); double src = c.SrcAt(Math.Min(c.Length, SelectedZoom.End)); var bmp = Frames.Get(c, src);
             var sz = m != null ? m.Size : new Size(16, 9); float k = Math.Min(fr.Width / sz.Width, fr.Height / sz.Height); zoomPic = new RectangleF(fr.X + (fr.Width - sz.Width * k) / 2, fr.Y + (fr.Height - sz.Height * k) / 2, sz.Width * k, sz.Height * k);
             if (bmp != null) { g.InterpolationMode = InterpolationMode.HighQualityBilinear; g.DrawImage(bmp, zoomPic); }
             var zr = ZoomRect();
@@ -1356,5 +1554,87 @@ namespace SnapLite
             if (Selected != null && (Selected.Kind == VKind.Text || Selected.Kind == VKind.Callout || Selected.Kind == VKind.Keystroke) && EditText != null) EditText(Selected);
         }
         protected override void Dispose(bool disposing) { if (disposing) { settle.Dispose(); if (buf != null) { buf.Dispose(); buf = null; } } base.Dispose(disposing); }
+    }
+
+    // Camtasia's Zoom-n-Pan panel: a small copy of the video at the playhead, with a frame round what the zoom shows. Dragging the frame pans; dragging a corner
+    // (or the mouse wheel) zooms in or out about its centre. The editor turns the change into the zoom ending at the playhead (or the one already there).
+    class ZoomPanBox : Control
+    {
+        public Func<VClip> Clip; public Func<double> Time; public PreviewFrames Frames;
+        public event Action Begin, Done; public event Action<double, double, double> Changing;
+        enum G { None, Move, Corner } G grab; int corner; Point down; double os, ox, oy; bool started; double ls = 1, lcx = 0.5, lcy = 0.5; RectangleF pic; bool wheeling; readonly Timer wheelEnd = new Timer { Interval = 500 };
+        public ZoomPanBox()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+            BackColor = Theme.Sheet; AccessibleName = "Zoom-n-Pan: a copy of the video with the frame the zoom shows"; Cursor = Cursors.Default;
+            wheelEnd.Tick += delegate { wheelEnd.Stop(); if (wheeling) { wheeling = false; if (Done != null) Done(); } };
+        }
+        bool State(out VClip c, out double local, out double s, out double cx, out double cy)
+        {
+            c = Clip == null ? null : Clip(); local = 0; s = 1; cx = cy = 0.5; if (c == null) return false;
+            local = Math.Max(0, Math.Min(c.Length, Time() - c.Start));
+            if (grab != G.None || wheeling) { s = ls; cx = lcx; cy = lcy; } else VRender.ZoomAt(c, local, out s, out cx, out cy);
+            return true;
+        }
+        RectangleF FrameRect(double s, double cx, double cy) { float w = (float)(pic.Width / s), h = (float)(pic.Height / s); return new RectangleF((float)(pic.X + cx * pic.Width - w / 2), (float)(pic.Y + cy * pic.Height - h / 2), w, h); }
+        PointF[] Corners(RectangleF r) { return new[] { new PointF(r.Left, r.Top), new PointF(r.Right, r.Top), new PointF(r.Right, r.Bottom), new PointF(r.Left, r.Bottom) }; }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics; g.Clear(Theme.Sheet); g.SmoothingMode = SmoothingMode.AntiAlias;
+            var area = new Rectangle(0, 0, Width - 1, Height - 1); using (var p = Theme.RoundRect(area, Dpi.S(8))) { using (var b = new SolidBrush(Theme.Ink)) g.FillPath(b, p); }
+            VClip c; double local, s, cx, cy;
+            if (!State(out c, out local, out s, out cx, out cy)) { TextRenderer.DrawText(g, "Put the playhead over a video\n(or select one) to zoom and pan it here.", Theme.Body(9f), area, Theme.Paper, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak); pic = RectangleF.Empty; return; }
+            var m = MediaStore.Get(c.File); var sz = m != null ? m.Size : new Size(16, 9); int pad = Dpi.S(10);
+            float k = Math.Min((Width - pad * 2f) / sz.Width, (Height - pad * 2f - Dpi.S(18)) / sz.Height); pic = new RectangleF((Width - sz.Width * k) / 2, pad, sz.Width * k, sz.Height * k);
+            var bmp = Frames != null ? Frames.Get(c, c.SrcAt(local)) : null;
+            if (bmp != null) { g.InterpolationMode = InterpolationMode.HighQualityBilinear; g.DrawImage(bmp, pic); } else using (var b = new SolidBrush(Theme.InkSoft)) g.FillRectangle(b, pic);
+            var fr = FrameRect(s, cx, cy);
+            using (var reg = new Region(pic)) { reg.Exclude(fr); using (var b = new SolidBrush(Color.FromArgb(150, 0, 0, 0))) g.FillRegion(b, reg); }
+            using (var pen = new Pen(Color.White, Dpi.F(2f))) g.DrawRectangle(pen, fr.X, fr.Y, fr.Width, fr.Height);
+            foreach (var q in Corners(fr)) { float hs = Dpi.S(5); using (var b = new SolidBrush(Color.White)) g.FillRectangle(b, q.X - hs, q.Y - hs, hs * 2, hs * 2); using (var pen = new Pen(Theme.Ink)) g.DrawRectangle(pen, q.X - hs, q.Y - hs, hs * 2, hs * 2); }
+            TextRenderer.DrawText(g, "Zoom " + (s * 100).ToString("0") + "%   ·   at " + VTimeline.Clock(Time()), Theme.Semi(8.5f), new Rectangle(0, (int)pic.Bottom + Dpi.S(2), Width, Dpi.S(18)), Theme.Paper, TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPrefix);
+        }
+        void Start() { if (started) return; started = true; if (Begin != null) Begin(); }
+        void Send(double s, double cx, double cy)
+        {
+            s = Math.Max(1, Math.Min(8, s)); double hx = 0.5 / s; cx = Math.Max(hx, Math.Min(1 - hx, cx)); cy = Math.Max(hx, Math.Min(1 - hx, cy));
+            ls = s; lcx = cx; lcy = cy; if (Changing != null) Changing(s, cx, cy); Invalidate();
+        }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            Focus(); VClip c; double local, s, cx, cy; if (e.Button != MouseButtons.Left || !State(out c, out local, out s, out cx, out cy) || pic.IsEmpty) return;
+            var fr = FrameRect(s, cx, cy); var cs = Corners(fr); down = e.Location; os = s; ox = cx; oy = cy; ls = s; lcx = cx; lcy = cy; started = false;
+            for (int i = 0; i < 4; i++) if (Math.Abs(cs[i].X - e.X) <= Dpi.S(9) && Math.Abs(cs[i].Y - e.Y) <= Dpi.S(9)) { grab = G.Corner; corner = i; return; }
+            if (fr.Contains(e.Location)) grab = G.Move;
+            else if (pic.Contains(e.Location)) { grab = G.Move; ox = (e.X - pic.X) / pic.Width; oy = (e.Y - pic.Y) / pic.Height; down = e.Location; Start(); Send(os, ox, oy); }      // a click outside the frame centres it there
+        }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (grab == G.None)
+            {
+                VClip c; double local, s, cx, cy; Cursor cur = Cursors.Default;
+                if (State(out c, out local, out s, out cx, out cy) && !pic.IsEmpty) { var fr = FrameRect(s, cx, cy); var cs = Corners(fr); for (int i = 0; i < 4; i++) if (Math.Abs(cs[i].X - e.X) <= Dpi.S(9) && Math.Abs(cs[i].Y - e.Y) <= Dpi.S(9)) cur = i % 2 == 0 ? Cursors.SizeNWSE : Cursors.SizeNESW; if (cur == Cursors.Default && fr.Contains(e.Location)) cur = Cursors.SizeAll; else if (cur == Cursors.Default && pic.Contains(e.Location)) cur = Cursors.Hand; }
+                Cursor = cur; return;
+            }
+            if (!started && Math.Abs(e.X - down.X) < 2 && Math.Abs(e.Y - down.Y) < 2) return;
+            Start();
+            if (grab == G.Move) Send(os, ox + (e.X - down.X) / pic.Width, oy + (e.Y - down.Y) / pic.Height);
+            else
+            {
+                // a corner: the frame keeps its centre and its shape; how far the corner is from the centre sets the zoom
+                double fcx = pic.X + ox * pic.Width, fcy = pic.Y + oy * pic.Height;
+                double kx = Math.Abs(e.X - fcx) / (pic.Width / 2), ky = Math.Abs(e.Y - fcy) / (pic.Height / 2), kk = Math.Max(0.125, Math.Max(kx, ky));
+                Send(1 / kk, ox, oy);
+            }
+        }
+        protected override void OnMouseUp(MouseEventArgs e) { var was = grab; grab = G.None; if (was != G.None && started) { started = false; if (Done != null) Done(); } Invalidate(); }
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            VClip c; double local, s, cx, cy; if (!State(out c, out local, out s, out cx, out cy)) return;
+            if (!wheeling) { started = false; Start(); wheeling = true; }
+            Send(s * Math.Pow(1.1, e.Delta / 120.0), cx, cy); wheelEnd.Stop(); wheelEnd.Start();
+            var he = e as HandledMouseEventArgs; if (he != null) he.Handled = true;
+        }
+        protected override void Dispose(bool disposing) { if (disposing) wheelEnd.Dispose(); base.Dispose(disposing); }
     }
 }

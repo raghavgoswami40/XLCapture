@@ -92,7 +92,7 @@ namespace SnapLite
             using (var b = new SolidBrush(paused ? Theme.Mist : Theme.Mark)) g.FillEllipse(b, Dpi.F(18), Dpi.F(56), Dpi.F(10), Dpi.F(10));
             using (var f = Theme.Body(9.5f)) TextRenderer.DrawText(g, paused ? "Paused" : "Recording", f, new Rectangle(Dpi.S(36), Dpi.S(52), Dpi.S(160), Dpi.S(20)), Theme.Mist, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
             // the step count, the one number that matters while recording
-            using (var f = new Font(Theme.LabelFamily, Dpi.F(40f), FontStyle.Bold, GraphicsUnit.Pixel)) TextRenderer.DrawText(g, steps.ToString(), f, new Rectangle(W - Dpi.S(150), Dpi.S(12), Dpi.S(132), Dpi.S(50)), Theme.Accent, TextFormatFlags.NoPadding | TextFormatFlags.Right | TextFormatFlags.SingleLine);
+            using (var f = new Font(Theme.LabelFamily, Dpi.F(40f), FontStyle.Bold, GraphicsUnit.Pixel)) TextRenderer.DrawText(g, steps.ToString(), f, new Rectangle(W - Dpi.S(150), Dpi.S(12), Dpi.S(132), Dpi.S(50)), Theme.Dark ? Theme.AccentInk : Theme.Accent, TextFormatFlags.NoPadding | TextFormatFlags.Right | TextFormatFlags.SingleLine);
             using (var f = Theme.Body(9.5f)) TextRenderer.DrawText(g, steps == 1 ? "step" : "steps", f, new Rectangle(W - Dpi.S(150), Dpi.S(62), Dpi.S(132), Dpi.S(20)), Theme.Mist, TextFormatFlags.NoPadding | TextFormatFlags.Right | TextFormatFlags.SingleLine);
         }
 
@@ -110,7 +110,7 @@ namespace SnapLite
             {
                 var r = new Rectangle(x0 + i * (sw + gap), y, sw, h); segments.Add(r);
                 bool open = i == pos, finished = tasks[i].Actions.Count > 0 && Ticked(i) == tasks[i].Actions.Count;
-                using (var p = Theme.RoundRect(r, h / 2f)) using (var b = new SolidBrush(open ? Theme.Accent : finished ? Theme.Charcoal : Theme.Rule)) g.FillPath(b, p);
+                using (var p = Theme.RoundRect(r, h / 2f)) using (var b = new SolidBrush(open ? Theme.Accent : finished ? (Theme.Dark ? Theme.Slate : Theme.Charcoal) : Theme.Dark ? Theme.Line : Theme.Rule)) g.FillPath(b, p);
             }
             using (var f = Theme.Semi(14f)) TextRenderer.DrawText(g, t.Full, f, new Rectangle(Dpi.S(18), Dpi.S(70), W - Dpi.S(36), pager.Height - Dpi.S(80)), Theme.Ink, TextFormatFlags.NoPadding | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
             using (var p = new Pen(Theme.Rule)) g.DrawLine(p, 0, pager.Height - 1, W, pager.Height - 1);
@@ -136,7 +136,7 @@ namespace SnapLite
             if (e.Index < 0 || e.Index >= rows.Count) return;
             var r = rows[e.Index]; var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit; var b = e.Bounds;
             bool isDone = SessionRecorder.IsDone(r.Index);
-            Theme.Backdrop(g, Color.White, b);
+            Theme.Backdrop(g, Theme.White, b);
             var box = new RectangleF(b.X + Dpi.S(20), b.Y + Dpi.S(13), Dpi.F(24), Dpi.F(24));
             if (isDone)
             {
@@ -144,7 +144,7 @@ namespace SnapLite
                 using (var pen = new Pen(Theme.Ink, Dpi.F(2.2f)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
                     g.DrawLines(pen, new[] { new PointF(box.X + box.Width * 0.27f, box.Y + box.Height * 0.52f), new PointF(box.X + box.Width * 0.44f, box.Y + box.Height * 0.69f), new PointF(box.X + box.Width * 0.75f, box.Y + box.Height * 0.32f) });
             }
-            else using (var pen = new Pen(Theme.Charcoal, Dpi.F(1.8f))) g.DrawEllipse(pen, box);
+            else using (var pen = new Pen(Theme.InkSoft, Dpi.F(1.8f))) g.DrawEllipse(pen, box);      // a ring that shows on the row in both themes
             using (var f = Theme.Body(10.5f)) TextRenderer.DrawText(g, r.Action.Text ?? "", f, new Rectangle(b.X + Dpi.S(58), b.Y + Dpi.S(13), TextWidth, b.Height - Dpi.S(16)), isDone ? Theme.Slate : Theme.Ink, TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
             using (var f = Theme.Body(8.5f)) TextRenderer.DrawText(g, r.Action.Code, f, new Rectangle(b.Right - Dpi.S(34) - Dpi.S(40), b.Y + Dpi.S(14), Dpi.S(48), Dpi.S(18)), Theme.Mist, TextFormatFlags.NoPadding | TextFormatFlags.Right | TextFormatFlags.SingleLine);
             using (var p = new Pen(Theme.Rule)) g.DrawLine(p, b.X + Dpi.S(58), b.Bottom - 1, b.Right - Dpi.S(16), b.Bottom - 1);

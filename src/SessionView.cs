@@ -24,18 +24,19 @@ namespace SnapLite
         readonly TextBox name; readonly Label meta; readonly ListBox list; readonly Panel preview; readonly Label screenLabel;
         readonly ToolTip tips = new ToolTip(); Label zoomLabel; readonly Panel tools; TextBox inline; SessionStep inlineFor; readonly ComboBox pictureBox; readonly Label pictureLabel;
         readonly ToolStripMenuItem bDup, bMerge, bSplit, bCrop, bWhole, bPaste, bOriginal, bDelScreen, bPics, bPdf;
+        ToolStripMenuItem bGroup, bAbove, bRename, bTakeOut, bUngroup;
         readonly FlatButton bUndo, bApply, bCancelCrop, cropBtn; readonly FlatButton[] menuButtons;
         public ToolStripItem[] ShareItems { get; private set; }        // what the editor's Share button offers while a session is open
         List<List<SessionStep>> groups = new List<List<SessionStep>>();
         int screen; SessionStep current; bool loading;
         Bitmap baseBmp; byte[] baseRef;                        // the screen's picture as it is, decoded once
 
-        class Row { public int Group = -1; public SessionStep Step; }
+        class Row { public int Group = -1; public SessionStep Step; public bool Header; public string Task; public int Screens, Steps; }      // a task's heading, a screen, or a step
 
         // ---- undo: a snapshot of every step's editable state, kept before each change
-        class StepState { public SessionStep S; public bool Break, Typed, BoxEdited, TextEdited; public byte[] Frame, Custom; public string From, Text, Param; public Rectangle Crop, Box; public PointF? Badge, TextPos; public int X, Y; public float Round; }
+        class StepState { public SessionStep S; public bool Break, Typed, BoxEdited, TextEdited; public byte[] Frame, Custom; public string From, Text, Param, Task; public Rectangle Crop, Box; public PointF? Badge, TextPos; public int X, Y; public float Round; }
         readonly List<List<StepState>> undoStack = new List<List<StepState>>();
-        List<StepState> Snapshot() { return Doc.Steps.Select(s => new StepState { S = s, Break = s.BreakBefore, Typed = s.Typed, BoxEdited = s.BoxEdited, TextEdited = s.StepTextEdited, Frame = s.Frame, Custom = s.CustomFrame, From = s.FrameFrom, Text = s.StepText, Param = s.Param, Crop = s.Crop, Box = s.Box, Badge = s.BadgePos, TextPos = s.TextPos, X = s.X, Y = s.Y, Round = s.Round }).ToList(); }
+        List<StepState> Snapshot() { return Doc.Steps.Select(s => new StepState { S = s, Break = s.BreakBefore, Typed = s.Typed, BoxEdited = s.BoxEdited, TextEdited = s.StepTextEdited, Frame = s.Frame, Custom = s.CustomFrame, From = s.FrameFrom, Text = s.StepText, Param = s.Param, Task = s.Task, Crop = s.Crop, Box = s.Box, Badge = s.BadgePos, TextPos = s.TextPos, X = s.X, Y = s.Y, Round = s.Round }).ToList(); }
         readonly List<List<StepState>> redoStack = new List<List<StepState>>();
         public event EventHandler HistoryChanged;
         public bool CanUndo { get { return undoStack.Count > 0; } }
@@ -60,7 +61,7 @@ namespace SnapLite
         void Restore(List<StepState> snap)
         {
             Doc.Steps.Clear();
-            foreach (var t in snap) { var s = t.S; s.BreakBefore = t.Break; s.Typed = t.Typed; s.BoxEdited = t.BoxEdited; s.StepTextEdited = t.TextEdited; s.Frame = t.Frame; s.CustomFrame = t.Custom; s.FrameFrom = t.From; s.StepText = t.Text; s.Param = t.Param; s.Crop = t.Crop; s.Box = t.Box; s.BadgePos = t.Badge; s.TextPos = t.TextPos; s.X = t.X; s.Y = t.Y; s.Round = t.Round; Doc.Steps.Add(s); }
+            foreach (var t in snap) { var s = t.S; s.BreakBefore = t.Break; s.Typed = t.Typed; s.BoxEdited = t.BoxEdited; s.StepTextEdited = t.TextEdited; s.Frame = t.Frame; s.CustomFrame = t.Custom; s.FrameFrom = t.From; s.StepText = t.Text; s.Param = t.Param; s.Task = t.Task ?? ""; s.Crop = t.Crop; s.Box = t.Box; s.BadgePos = t.Badge; s.TextPos = t.TextPos; s.X = t.X; s.Y = t.Y; s.Round = t.Round; Doc.Steps.Add(s); }
             Doc.Renumber(); Doc.Dirty = true; cropMode = false; var keep = current; current = null; Rebuild(Math.Min(screen, Math.Max(0, Doc.Groups().Count - 1)));
             if (keep != null && Doc.Steps.Contains(keep)) SelectStep(keep);
             HistoryMoved();
@@ -78,23 +79,28 @@ namespace SnapLite
             meta = new Label { AutoSize = false, Location = new Point(Dpi.S(14), Dpi.S(64)), Size = Dpi.S(398, 22), ForeColor = Theme.Slate };
             head.Controls.AddRange(new Control[] { nameLbl, name, meta });
 
-            list = new ListBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, DrawMode = DrawMode.OwnerDrawVariable, BackColor = Theme.Sheet, IntegralHeight = false, AccessibleName = "Steps" };
-            list.MeasureItem += delegate(object s, MeasureItemEventArgs e) { var r = list.Items[e.Index] as Row; e.ItemHeight = r != null && r.Step == null ? Dpi.S(44) : Dpi.S(46); };
+            // several rows can be selected (Ctrl+click, Shift+click) to delete them together; screens are dragged onto another task to move them there
+            list = new ListBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, DrawMode = DrawMode.OwnerDrawVariable, BackColor = Theme.Sheet, IntegralHeight = false, AccessibleName = "Steps", SelectionMode = SelectionMode.MultiExtended, AllowDrop = true };
+            list.MeasureItem += delegate(object s, MeasureItemEventArgs e) { var r = list.Items[e.Index] as Row; e.ItemHeight = r != null && r.Header ? Dpi.S(38) : r != null && r.Step == null ? Dpi.S(44) : Dpi.S(46); };
             list.DrawItem += DrawRow;
-            list.SelectedIndexChanged += delegate { EndInline(true); var r = list.SelectedItem as Row; if (r == null) return; if (r.Step != null) { current = r.Step; ShowScreen(GroupOf(r.Step)); } else { current = null; ShowScreen(r.Group); } };
+            list.SelectedIndexChanged += delegate { EndInline(true); var r = FocusRow(); if (r == null) return; if (r.Step != null) { current = r.Step; ShowScreen(GroupOf(r.Step)); } else { current = null; ShowScreen(r.Group); } };
             list.MouseDoubleClick += delegate(object s, MouseEventArgs e)
             {
-                int i = list.IndexFromPoint(e.Location); if (i < 0) return; var r = list.Items[i] as Row; if (r == null || r.Step == null) return;
-                list.SelectedIndex = i; EditText();
+                int i = list.IndexFromPoint(e.Location); if (i < 0) return; var r = list.Items[i] as Row; if (r == null) return;
+                if (r.Header) { Pick(i); RenameTask(); return; }
+                if (r.Step == null) return;
+                Pick(i); EditText();
             };
             list.MouseWheel += delegate { EndInline(true); };
             list.MouseUp += delegate(object s, MouseEventArgs e)
             {
                 if (e.Button != MouseButtons.Right) return; int i = list.IndexFromPoint(e.Location); if (i < 0) return;
-                list.SelectedIndex = i; var r = list.Items[i] as Row; if (r == null) return;
+                if (!list.SelectedIndices.Contains(i)) Pick(i); var r = list.Items[i] as Row; if (r == null) return;
                 (r.Step != null ? StepMenu() : ScreenMenu()).Show(list, e.Location);
             };
-            list.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Delete) { DeleteStep(); e.Handled = true; } else if (e.KeyCode == Keys.F2 || e.KeyCode == Keys.Enter) { EditText(); e.Handled = true; } };
+            list.MouseDown += ListDown; list.MouseMove += ListMove; list.KeyUp += delegate { selBefore = list.SelectedIndices.Cast<int>().ToList(); }; list.MouseUp += delegate { dragRow = -1; };
+            list.DragOver += ListDragOver; list.DragLeave += delegate { ClearDropLine(); }; list.DragDrop += ListDragDrop;
+            list.KeyDown += delegate(object s, KeyEventArgs e) { anchor = -1; if (e.KeyCode == Keys.Delete) { DeleteSelection(); e.Handled = true; } else if (e.KeyCode == Keys.F2 || e.KeyCode == Keys.Enter) { var rr = list.SelectedItem as Row; if (rr != null && rr.Header) RenameTask(); else EditText(); e.Handled = true; } };
 
             // step tools
             var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = Dpi.S(54), BackColor = Theme.Sheet, Padding = Dpi.P(10, 10, 10, 0), WrapContents = false };
@@ -154,7 +160,14 @@ namespace SnapLite
             bPaste = MenuItem(screenMenu, "Paste screenshot", "Replace this screen's picture with one from the clipboard (you can also drop an image file on it)", PasteScreenshot);
             bOriginal = MenuItem(screenMenu, "Use original", "Go back to the recorded screenshot", UseOriginal);
             screenMenu.Items.Add(new ToolStripSeparator());
-            bDelScreen = MenuItem(screenMenu, "Delete screenshot", "Delete this screen and all its steps (Undo brings it back)", DeleteScreen);
+            bDelScreen = MenuItem(screenMenu, "Delete screenshot", "Delete this screen and all its steps; with several screens selected (Ctrl+click, Shift+click), all of them (Undo brings them back)", DeleteScreen);
+            var taskMenu = NewMenu();
+            bGroup = MenuItem(taskMenu, "Group screens into a task...", "Name a task and choose the screens in it: they get a heading in the list and are grouped on the slides and in the guide", GroupDialog);
+            bAbove = MenuItem(taskMenu, "Add to the task above", "Make this screen part of the task of the screen before it", AddToTaskAbove);
+            taskMenu.Items.Add(new ToolStripSeparator());
+            bRename = MenuItem(taskMenu, "Rename task...", "Change this task's name (double-click its heading does the same)", RenameTask);
+            bTakeOut = MenuItem(taskMenu, "Take this screen out of its task", "Leave this screen without a task", TakeOutOfTask);
+            bUngroup = MenuItem(taskMenu, "Ungroup the task", "Remove the task: its screens stay, without a task", UngroupTask);
             var exportMenu = NewMenu();
             MenuItem(exportMenu, "Share session...", "Save a copy that only XL-Capture can open, to send to a colleague", ShareSession);
             exportMenu.Items.Add(new ToolStripSeparator());
@@ -164,9 +177,10 @@ namespace SnapLite
             MenuItem(exportMenu, "Slide pack for Claude...", "One slide per screenshot, grouped by task: a folder Claude turns into the slide pack PowerPoint", ExportSlidePack);
             ShareItems = exportMenu.Items.Cast<ToolStripItem>().ToArray();       // shown by the Share button in the editor's ribbon, not by a button here
             var screenBtn = MenuButton("Screen", "Merge, crop, replace or delete this screen's screenshot", screenMenu, 34, 6); var appearBtn = AppearanceButton();
-            toolsL.Controls.Add(screenBtn); toolsL.Controls.Add(appearBtn);
+            var taskBtn = MenuButton("Task", "Group screens into tasks: a task is a name for several screenshots", taskMenu, 34, 6);
+            toolsL.Controls.Add(screenBtn); toolsL.Controls.Add(taskBtn); toolsL.Controls.Add(appearBtn);
             cropBtn = mk(toolsL, "Crop", Ic.Crop, "Show only part of the screenshot (then Enter keeps it, Esc leaves it)", StartCrop, false, 34);
-            menuButtons = new[] { screenBtn, appearBtn, cropBtn };
+            menuButtons = new[] { screenBtn, appearBtn, cropBtn, taskBtn };
             bApply = mk(toolsR, "Apply crop", Ic.Check, "Keep the selected part (Enter)", ApplyCrop, true, 34); bCancelCrop = mk(toolsR, "Cancel", null, "Leave the crop as it was (Esc)", CancelCrop, false, 34);
             bApply.Visible = false; bCancelCrop.Visible = false;
             bUndo = mk(toolsR, "", Ic.Undo, "Undo the last change (Ctrl+Z)", Undo, false, 34); bUndo.Enabled = false;
@@ -204,13 +218,133 @@ namespace SnapLite
             int taskCount = Doc.Steps.Select(x => x.Task).Where(x => x.Length > 0).Distinct().Count();
             meta.Text = (taskCount > 0 ? taskCount + (taskCount == 1 ? " task, " : " tasks, ") : "") + Doc.Steps.Count + (Doc.Steps.Count == 1 ? " step" : " steps") + " on " + groups.Count + (groups.Count == 1 ? " screen" : " screens") + "   ·   recorded " + Doc.StartedAt.ToString("d MMM yyyy HH:mm");
             list.BeginUpdate(); list.Items.Clear();
-            for (int i = 0; i < groups.Count; i++) { list.Items.Add(new Row { Group = i }); foreach (var s in groups[i]) list.Items.Add(new Row { Group = i, Step = s }); }
+            for (int i = 0; i < groups.Count; i++)
+            {
+                string tk = TaskOf(i);
+                if (tk.Length > 0 && (i == 0 || TaskOf(i - 1) != tk))      // a heading where a task starts: how many screens and steps it has
+                {
+                    int n = 1, st = groups[i].Count; while (i + n < groups.Count && TaskOf(i + n) == tk) { st += groups[i + n].Count; n++; }
+                    list.Items.Add(new Row { Group = i, Header = true, Task = tk, Screens = n, Steps = st });
+                }
+                list.Items.Add(new Row { Group = i }); foreach (var s in groups[i]) list.Items.Add(new Row { Group = i, Step = s });
+            }
             list.EndUpdate();
             ShowScreen(Math.Max(0, Math.Min(groups.Count - 1, keepScreen)));
         }
+        string TaskOf(int g) { return g >= 0 && g < groups.Count ? groups[g][0].Task ?? "" : ""; }
         int GroupOf(SessionStep s) { for (int i = 0; i < groups.Count; i++) if (groups[i].Contains(s)) return i; return 0; }
-        void SelectGroupRow(int g) { for (int i = 0; i < list.Items.Count; i++) { var r = (Row)list.Items[i]; if (r.Group == g && r.Step == null) { list.SelectedIndex = i; return; } } }
-        void SelectStep(SessionStep s) { for (int i = 0; i < list.Items.Count; i++) if (((Row)list.Items[i]).Step == s) { list.SelectedIndex = i; return; } }
+        void SelectGroupRow(int g) { int i = ScreenRowOf(g); if (i >= 0) Pick(i); }
+        int ScreenRowOf(int g) { for (int i = 0; i < list.Items.Count; i++) { var r = (Row)list.Items[i]; if (r.Group == g && r.Step == null && !r.Header) return i; } return -1; }
+        void SelectStep(SessionStep s) { for (int i = 0; i < list.Items.Count; i++) if (((Row)list.Items[i]).Step == s) { Pick(i); return; } }
+        // one row selected, the others not
+        void Pick(int i) { anchor = -1; list.ClearSelected(); if (i >= 0 && i < list.Items.Count) list.SelectedIndex = i; }
+        // the row the person is on: the one last clicked while several are selected, else the selected one
+        int anchor = -1;
+        Row FocusRow() { if (anchor >= 0 && anchor < list.Items.Count && list.SelectedIndices.Contains(anchor)) return (Row)list.Items[anchor]; return list.SelectedItem as Row; }
+
+        // ------------------------------------------------------------ several screens at once: deleting them, and dragging them onto another task
+        List<Row> SelectedRows() { return list.SelectedIndices.Cast<int>().OrderBy(i => i).Select(i => (Row)list.Items[i]).ToList(); }
+        // the screens the selection covers: screen rows, and every screen of a selected task heading
+        List<int> SelectedScreens()
+        {
+            var gs = new SortedSet<int>();
+            foreach (var r in SelectedRows()) { if (r.Header) { for (int g = r.Group; g < r.Group + r.Screens; g++) gs.Add(g); } else if (r.Step == null) gs.Add(r.Group); }
+            return gs.ToList();
+        }
+        // Delete: the selected screens with their steps, and any other selected steps (one step alone is deleted as before)
+        internal void DeleteSelection()
+        {
+            var rows = SelectedRows(); if (Doc == null || rows.Count == 0) return;
+            if (rows.Count == 1 && rows[0].Step != null) { DeleteStep(); return; }
+            if (rows.Count == 1 && rows[0].Header) { Say("To delete a task's screens, select them (click the first, Shift+click the last), then press Delete."); return; }
+            var gs = SelectedScreens(); var lone = rows.Where(r => r.Step != null && !gs.Contains(r.Group)).Select(r => r.Step).ToList();
+            int nSteps = gs.Sum(g => groups[g].Count) + lone.Count; if (gs.Count == 0 && lone.Count == 0) return;
+            Push(); int first = gs.Count > 0 ? gs[0] : GroupOf(lone[0]);
+            foreach (var g in gs) foreach (var st in groups[g]) Doc.Steps.Remove(st);
+            foreach (var st in lone) RemoveStep(st);
+            Doc.Renumber(); Doc.Dirty = true; current = null; baseRef = null;
+            Rebuild(Math.Min(first, Math.Max(0, Doc.Groups().Count - 1))); SelectGroupRow(screen);
+            Say("Deleted " + (gs.Count > 0 ? gs.Count + (gs.Count == 1 ? " screenshot" : " screenshots") + " with " : "") + nSteps + (nSteps == 1 ? " step" : " steps") + ". Undo brings them back.");
+        }
+        // take a step out; the first step of a screen holds that screen's settings, so they go to the next step on the same screen
+        void RemoveStep(SessionStep s)
+        {
+            int i = Doc.Steps.IndexOf(s); if (i < 0) return;
+            if (s.BreakBefore && i + 1 < Doc.Steps.Count && !Doc.Steps[i + 1].BreakBefore)
+            {
+                var n = Doc.Steps[i + 1]; n.BreakBefore = true; if (n.Frame == null) n.Frame = s.Frame; n.CustomFrame = s.CustomFrame; n.FrameFrom = s.FrameFrom; n.Crop = s.Crop;
+            }
+            Doc.Steps.RemoveAt(i);
+        }
+        // put screens (by number) before screen `before` (groups.Count: at the end), in the task `task`
+        internal void MoveScreens(List<int> moving, int before, string task)
+        {
+            if (Doc == null || moving.Count == 0) return;
+            moving = moving.Distinct().Where(g => g >= 0 && g < groups.Count).OrderBy(g => g).ToList(); task = task ?? "";
+            var keep = Enumerable.Range(0, groups.Count).Where(g => !moving.Contains(g)).ToList(); int pos = keep.Count(g => g < before);
+            var order = keep.Select(g => groups[g]).ToList(); order.InsertRange(pos, moving.Select(g => groups[g]));
+            bool same = order.SequenceEqual(groups) && moving.All(g => groups[g].All(x => (x.Task ?? "") == task)); if (same) return;
+            Push();
+            foreach (var g in moving) { foreach (var x in groups[g]) x.Task = task; groups[g][0].BreakBefore = true; }
+            Doc.Steps.Clear(); foreach (var grp in order) Doc.Steps.AddRange(grp);
+            Doc.Renumber(); Doc.Dirty = true; current = null;
+            Rebuild(pos); list.ClearSelected(); for (int k = 0; k < moving.Count; k++) { int ri = ScreenRowOf(pos + k); if (ri >= 0) list.SetSelected(ri, true); } anchor = ScreenRowOf(pos); ShowScreen(pos);
+            string what = moving.Count == 1 ? "Screen " + (pos + 1) : moving.Count + " screens";
+            Say(task.Length > 0 ? "Moved " + what.Substring(0, 1).ToLower() + what.Substring(1) + " into the task \"" + task + "\"." : "Moved " + what.Substring(0, 1).ToLower() + what.Substring(1) + ". It is not in a task.");
+        }
+        // dragging: a screen row (with the other selected screens, when it is one of them) is picked up; where it would go shows as a line in the list
+        int dragRow = -1; Point dragDown; List<int> dragScreens = new List<int>(), selBefore = new List<int>();
+        int dropBefore = -1, dropLineRow = -1; bool dropBelow; string dropTask = "";
+        void ListDown(object s, MouseEventArgs e)
+        {
+            int i = list.IndexFromPoint(e.Location); dragRow = -1; if (i < 0) return;
+            anchor = i;
+            var r = (Row)list.Items[i]; if (e.Button != MouseButtons.Left || r.Step != null || inline != null) return;
+            // the list selects only the clicked row on the press: what was selected before it says whether several screens are being dragged
+            var before = selBefore.Select(k => k < list.Items.Count ? (Row)list.Items[k] : null).Where(x => x != null).ToList();
+            bool inSel = selBefore.Contains(i) && (ModifierKeys & (Keys.Control | Keys.Shift)) == 0;
+            dragScreens = inSel ? before.SelectMany(x => x.Header ? Enumerable.Range(x.Group, x.Screens) : x.Step == null ? new[] { x.Group } : new int[0]).Distinct().ToList() : (r.Header ? Enumerable.Range(r.Group, r.Screens).ToList() : new List<int> { r.Group });
+            if (dragScreens.Count == 0) dragScreens = new List<int> { r.Group };
+            dragRow = i; dragDown = e.Location;
+        }
+        void ListMove(object s, MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.None) { selBefore = list.SelectedIndices.Cast<int>().ToList(); return; }
+            if (dragRow < 0 || e.Button != MouseButtons.Left) return;
+            var ds = SystemInformation.DragSize; if (Math.Abs(e.X - dragDown.X) < ds.Width && Math.Abs(e.Y - dragDown.Y) < ds.Height) return;
+            dragRow = -1; if (dragScreens.Count == 0) return;
+            if (dragScreens.Count > 1) { list.ClearSelected(); foreach (var g in dragScreens) { int ri = ScreenRowOf(g); if (ri >= 0) list.SetSelected(ri, true); } }
+            list.DoDragDrop(new DataObject("XLCaptureScreens", "screens"), DragDropEffects.Move);
+            ClearDropLine();
+        }
+        void ListDragOver(object s, DragEventArgs e)
+        {
+            if (!e.Data.GetDataPresent("XLCaptureScreens")) { e.Effect = DragDropEffects.None; return; }
+            e.Effect = DragDropEffects.Move; var pt = list.PointToClient(new Point(e.X, e.Y));
+            if (pt.Y < Dpi.S(24) && list.TopIndex > 0) list.TopIndex--; else if (pt.Y > list.ClientSize.Height - Dpi.S(24)) list.TopIndex++;
+            int ob = dropBefore, ol = dropLineRow; bool obe = dropBelow;
+            DropTarget(pt, out dropBefore, out dropTask, out dropLineRow, out dropBelow);
+            if (ob != dropBefore || ol != dropLineRow || obe != dropBelow) list.Invalidate();
+        }
+        void ListDragDrop(object s, DragEventArgs e)
+        {
+            if (!e.Data.GetDataPresent("XLCaptureScreens")) return;
+            var pt = list.PointToClient(new Point(e.X, e.Y)); int before, row; bool below; string task; DropTarget(pt, out before, out task, out row, out below);
+            ClearDropLine(); MoveScreens(dragScreens, before, task);
+        }
+        void ClearDropLine() { if (dropLineRow >= 0) { dropLineRow = -1; dropBefore = -1; list.Invalidate(); } }
+        // where screens dropped at a point go: on a task's heading, to the start of that task; on the top half of a screen, before it in its task;
+        // on its lower half or one of its steps, after it in its task; below the list, at the end
+        void DropTarget(Point pt, out int before, out string task, out int lineRow, out bool below)
+        {
+            int i = list.IndexFromPoint(pt); below = true;
+            if (i < 0 || i >= list.Items.Count || pt.Y > list.GetItemRectangle(list.Items.Count - 1).Bottom) { before = groups.Count; task = TaskOf(groups.Count - 1); lineRow = list.Items.Count - 1; return; }
+            var r = (Row)list.Items[i];
+            if (r.Header) { before = r.Group; task = r.Task; lineRow = i; return; }
+            var rc = list.GetItemRectangle(i);
+            if (r.Step == null && pt.Y < rc.Top + rc.Height / 2) { before = r.Group; task = TaskOf(r.Group); lineRow = i; below = false; return; }
+            before = r.Group + 1; task = TaskOf(r.Group); lineRow = i; while (lineRow + 1 < list.Items.Count && ((Row)list.Items[lineRow + 1]).Group == r.Group && !((Row)list.Items[lineRow + 1]).Header) lineRow++;
+        }
 
         // ------------------------------------------------------------ the picture
         void ShowScreen(int g)
@@ -251,7 +385,7 @@ namespace SnapLite
             foreach (var b in menuButtons) b.Visible = !cropMode;
             bUndo.Visible = !cropMode; bApply.Visible = cropMode; bCancelCrop.Visible = cropMode;
             if (!has) return;
-            bMerge.Enabled = screen > 0; bSplit.Enabled = current != null && groups[screen][0] != current;
+            bMerge.Enabled = screen > 0; UpdateTaskItems(); bSplit.Enabled = current != null && groups[screen][0] != current;
             bCrop.Enabled = cropBtn.Enabled = baseBmp != null; bWhole.Visible = cropMode || !first.Crop.IsEmpty; bOriginal.Visible = !cropMode && first.CustomFrame != null; bUndo.Enabled = undoStack.Count > 0;
             var pics = SessionDoc.Pictures(groups[screen]); bool choose = !cropMode && pics.Count > 1 && first.CustomFrame == null;
             pictureLabel.Visible = choose; pictureBox.Visible = choose;
@@ -268,6 +402,12 @@ namespace SnapLite
         float BaseFit(Rectangle v) { int pad = Dpi.S(28); return Math.Max(0.02f, Math.Min(Math.Min((preview.Width - pad * 2f) / v.Width, (preview.Height - pad * 2f) / v.Height), 1f)); }
         float Fit(Rectangle v) { return BaseFit(v) * zoomK; }
         Rectangle Dest(Rectangle v, float k) { int w = (int)(v.Width * k), h = (int)(v.Height * k); return new Rectangle((preview.Width - w) / 2 + (int)pan.X, (preview.Height - h) / 2 + (int)pan.Y, w, h); }
+        void UpdateTaskItems()
+        {
+            string here = TaskOf(screen), above = TaskOf(screen - 1);
+            bGroup.Enabled = groups.Count > 0; bAbove.Enabled = screen > 0 && above.Length > 0 && here != above;
+            bRename.Enabled = bTakeOut.Enabled = bUngroup.Enabled = here.Length > 0;
+        }
         void ClampPan()
         {
             if (baseBmp == null || zoomK <= 1.001f) { pan = PointF.Empty; return; }
@@ -527,6 +667,51 @@ namespace SnapLite
             Push(); first.BreakBefore = false; first.CustomFrame = null; first.FrameFrom = ""; first.Crop = Rectangle.Empty; Doc.Dirty = true;
             var keep = current; current = null; Rebuild(screen - 1); if (keep != null) SelectStep(keep);
         }
+        // ------------------------------------------------------------ tasks: a name for several screenshots
+        // from screen `from` to screen `to` (0-based, both included) belong to the task `name`; an empty name takes them out of any task
+        internal void SetTask(int from, int to, string name)
+        {
+            if (Doc == null || groups.Count == 0) return;
+            from = Math.Max(0, from); to = Math.Min(groups.Count - 1, to); name = (name ?? "").Trim(); if (to < from) return;
+            var steps = new List<SessionStep>(); for (int g = from; g <= to; g++) steps.AddRange(groups[g]);
+            if (steps.All(x => (x.Task ?? "") == name)) return;
+            Push(); foreach (var x in steps) x.Task = name; Doc.Dirty = true;
+            var keep = current; current = null; Rebuild(screen); if (keep != null && Doc.Steps.Contains(keep)) SelectStep(keep); else SelectGroupRow(screen);
+            int n = to - from + 1;
+            Say(name.Length == 0 ? "Took " + (n == 1 ? "screen " + (from + 1) : "screens " + (from + 1) + " to " + (to + 1)) + " out of its task." : (n == 1 ? "Screen " + (from + 1) : "Screens " + (from + 1) + " to " + (to + 1)) + " are in the task \"" + name + "\" now.");
+        }
+        void GroupDialog()
+        {
+            if (groups.Count == 0) return;
+            var names = Doc.Steps.Select(x => x.Task ?? "").Where(x => x.Length > 0).Distinct().ToList(); const string fresh = "(a new name, typed above)";
+            var fields = new List<Dialogs.Field> { new Dialogs.Field { Label = "Task name", Kind = "text", Value = TaskOf(screen) } };
+            if (names.Count > 0) fields.Add(new Dialogs.Field { Label = "Or an existing task", Kind = "choice", Choices = new[] { fresh }.Concat(names).ToArray(), Value = fresh });
+            fields.Add(new Dialogs.Field { Label = "From screen", Kind = "int", Value = screen + 1, Min = 1, Max = groups.Count });
+            fields.Add(new Dialogs.Field { Label = "To screen", Kind = "int", Value = screen + 1, Min = 1, Max = groups.Count });
+            var r = Dialogs.Form(this, "Group screens into a task", "Group", fields.ToArray()); if (r == null) return;
+            string nm = ((string)r["Task name"]).Trim(); object pick; if (r.TryGetValue("Or an existing task", out pick) && pick != null && (string)pick != fresh) nm = (string)pick;
+            if (nm.Length == 0) { Say("Give the task a name."); return; }
+            int a = (int)r["From screen"] - 1, b = (int)r["To screen"] - 1; if (a > b) { int t = a; a = b; b = t; }
+            SetTask(a, b, nm);
+        }
+        void AddToTaskAbove() { if (screen > 0 && TaskOf(screen - 1).Length > 0) SetTask(screen, screen, TaskOf(screen - 1)); }
+        void TakeOutOfTask() { SetTask(screen, screen, ""); }
+        void RenameTask()
+        {
+            string old = TaskOf(screen); if (old.Length == 0) { Say("This screen is not in a task. Use Task > Group screens into a task."); return; }
+            var r = Dialogs.Form(this, "Rename task", "Rename", new Dialogs.Field { Label = "Task name", Kind = "text", Value = old }); if (r == null) return;
+            string nm = ((string)r["Task name"]).Trim(); if (nm.Length == 0 || nm == old) return;
+            Push(); foreach (var x in Doc.Steps) if ((x.Task ?? "") == old) x.Task = nm; Doc.Dirty = true;
+            var keep = current; current = null; Rebuild(screen); if (keep != null && Doc.Steps.Contains(keep)) SelectStep(keep); else SelectGroupRow(screen);
+            Say("Renamed the task to \"" + nm + "\".");
+        }
+        void UngroupTask()
+        {
+            string old = TaskOf(screen); if (old.Length == 0) return;
+            Push(); int n = 0; foreach (var x in Doc.Steps) if ((x.Task ?? "") == old) { x.Task = ""; n++; } Doc.Dirty = true;
+            var keep = current; current = null; Rebuild(screen); if (keep != null && Doc.Steps.Contains(keep)) SelectStep(keep); else SelectGroupRow(screen);
+            Say("Removed the task \"" + old + "\": its screens stay, without a task. Undo brings it back.");
+        }
         void NewScreenshotFromHere()
         {
             var s = Selected; if (s == null) { Say("Select the step the new screenshot should start from."); return; }
@@ -584,6 +769,7 @@ namespace SnapLite
         void DeleteScreen()
         {
             if (groups.Count == 0) return;
+            if (SelectedScreens().Count > 1) { DeleteSelection(); return; }      // several screens selected: all of them
             var g = groups[screen]; Push();
             foreach (var s in g.ToList()) Doc.Steps.Remove(s);
             Doc.Renumber(); Doc.Dirty = true; current = null; baseRef = null;
@@ -651,6 +837,10 @@ namespace SnapLite
             MenuItem(m, "Duplicate screenshot", "Make a copy of this screen right after it", DuplicateScreen);
             var merge = MenuItem(m, "Merge with previous", "Use the previous screen's screenshot for this screen's steps too", MergeWithPrevious); merge.Enabled = screen > 0;
             m.Items.Add(new ToolStripSeparator());
+            MenuItem(m, "Group screens into a task...", "Name a task and choose the screens in it", GroupDialog);
+            var above = MenuItem(m, "Add to the task above", "Make this screen part of the task of the screen before it", AddToTaskAbove); above.Enabled = screen > 0 && TaskOf(screen - 1).Length > 0 && TaskOf(screen) != TaskOf(screen - 1);
+            if (TaskOf(screen).Length > 0) { MenuItem(m, "Rename task...", "Change this task's name", RenameTask); MenuItem(m, "Take this screen out of its task", "Leave this screen without a task", TakeOutOfTask); }
+            m.Items.Add(new ToolStripSeparator());
             MenuItem(m, "Delete screenshot", "Delete this screen and all its steps (Undo brings it back)", DeleteScreen);
             return m;
         }
@@ -688,15 +878,29 @@ namespace SnapLite
         void DrawRow(object sender, DrawItemEventArgs e)
         {
             if (e.Index < 0) return;
+            DrawRowCore(e);
+            if (e.Index == dropLineRow) using (var b = new SolidBrush(Theme.Accent)) { int y = dropBelow ? e.Bounds.Bottom - Dpi.S(3) : e.Bounds.Top; e.Graphics.FillRectangle(b, e.Bounds.X + Dpi.S(8), y, e.Bounds.Width - Dpi.S(16), Dpi.S(3)); e.Graphics.FillEllipse(b, e.Bounds.X + Dpi.S(4), y - Dpi.S(3), Dpi.S(9), Dpi.S(9)); }
+        }
+        void DrawRowCore(DrawItemEventArgs e)
+        {
             var row = (Row)list.Items[e.Index]; var g = e.Graphics; bool sel = (e.State & DrawItemState.Selected) != 0;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             Theme.Backdrop(g, sel ? Theme.CobaltTint : Theme.Sheet, e.Bounds);
+            if (row.Header)
+            {
+                // where a task starts: its name over the screens in it
+                if (!sel) Theme.Backdrop(g, Theme.Paper, e.Bounds);
+                string meta2 = row.Screens + (row.Screens == 1 ? " screen" : " screens") + "  ·  " + row.Steps + (row.Steps == 1 ? " step" : " steps");
+                var sf2 = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap, LineAlignment = StringAlignment.Center };
+                using (var f = Theme.Body(8.5f)) using (var b = new SolidBrush(Theme.Slate)) using (var sfr = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap }) g.DrawString(meta2, f, b, new RectangleF(e.Bounds.Right - Dpi.S(160), e.Bounds.Y, Dpi.S(146), e.Bounds.Height), sfr);
+                using (var f = Theme.Semi(10.5f)) using (var b = new SolidBrush(Theme.Ink)) g.DrawString(row.Task, f, b, new RectangleF(e.Bounds.X + Dpi.S(14), e.Bounds.Y, e.Bounds.Width - Dpi.S(186), e.Bounds.Height), sf2);
+                using (var p = new Pen(Theme.Rule)) g.DrawLine(p, e.Bounds.X, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+                return;
+            }
             if (row.Step == null)
             {
                 var first = groups[row.Group][0];
-                // a session made from a procedure reads task by task; one recorded by hand reads screen by screen
-                bool sameTask = first.Task.Length > 0 && row.Group > 0 && groups[row.Group - 1][0].Task == first.Task;
-                string t = first.Task.Length > 0 ? first.Task + (sameTask ? "   (continued)" : "") : "Screen " + (row.Group + 1) + (first.Title.Length > 0 ? "  ·  " + first.Title : "");
+                string t = "Screen " + (row.Group + 1) + (first.Title.Length > 0 ? "  ·  " + first.Title : "");
                 using (var f = Theme.Label(10f)) g.DrawString(t, f, new SolidBrush(Theme.InkSoft), new RectangleF(e.Bounds.X + Dpi.S(14), e.Bounds.Y + Dpi.S(16), e.Bounds.Width - Dpi.S(20), Dpi.S(22)), new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap });
                 using (var p = new Pen(Theme.Rule)) g.DrawLine(p, e.Bounds.X + Dpi.S(14), e.Bounds.Bottom - 1, e.Bounds.Right - Dpi.S(14), e.Bounds.Bottom - 1);
                 return;
@@ -803,7 +1007,7 @@ namespace SnapLite
             if (keyData == (Keys.Control | Keys.Z) && !(ActiveControl is TextBox)) { Undo(); return true; }
             if ((keyData == (Keys.Control | Keys.Y) || keyData == (Keys.Control | Keys.Shift | Keys.Z)) && !(ActiveControl is TextBox)) { Redo(); return true; }
             if (!cropMode && Doc != null && ActiveControl == preview && Selected != null && baseBmp != null && NudgeStep(keyData)) return true;      // an arrow key moves the selected box a pixel (Shift: ten)
-            if (keyData == Keys.Delete && !cropMode && Doc != null && (ActiveControl == preview || ActiveControl == list) && Selected != null) { DeleteStep(); return true; }      // the picture holds the focus while the pointer is over it, so the key is caught here, not by the list
+            if (keyData == Keys.Delete && !cropMode && Doc != null && (ActiveControl == preview || ActiveControl == list) && list.SelectedIndices.Count > 0 && inline == null) { DeleteSelection(); return true; }      // the picture holds the focus while the pointer is over it, so the key is caught here, not by the list
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
