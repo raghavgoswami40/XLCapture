@@ -23,7 +23,7 @@ namespace SnapLite
 
         readonly TextBox name; readonly Label meta; readonly ListBox list; readonly Panel preview; readonly Label screenLabel;
         readonly ToolTip tips = new ToolTip(); Label zoomLabel; readonly Panel tools; TextBox inline; SessionStep inlineFor; readonly ComboBox pictureBox; readonly Label pictureLabel;
-        readonly ToolStripMenuItem bDup, bMerge, bSplit, bCrop, bWhole, bPaste, bOriginal, bDelScreen, bPics, bPdf;
+        readonly ToolStripMenuItem bDup, bMerge, bSplit, bCrop, bWhole, bPaste, bOriginal, bDelScreen, bPics, bPdf, bPpt;
         ToolStripMenuItem bGroup, bAbove, bRename, bTakeOut, bUngroup;
         readonly FlatButton bUndo, bApply, bCancelCrop, cropBtn; readonly FlatButton[] menuButtons;
         public ToolStripItem[] ShareItems { get; private set; }        // what the editor's Share button offers while a session is open
@@ -172,7 +172,8 @@ namespace SnapLite
             MenuItem(exportMenu, "Share session...", "Save a copy that only XL-Capture can open, to send to a colleague", ShareSession);
             exportMenu.Items.Add(new ToolStripSeparator());
             bPics = MenuItem(exportMenu, "Pictures...", "Save every screen, marked up, as PNG files", ExportPictures);
-            bPdf = MenuItem(exportMenu, "PDF guide...", "One page per screen with its numbered steps", ExportPdf);
+            bPdf = MenuItem(exportMenu, "PDF guide...", "One page per screen: the session name as the title, the task as the subtitle, then the screenshot as it looks under Appearance", delegate { ExportPdf(); });
+            bPpt = MenuItem(exportMenu, "PowerPoint...", "One slide per screen: the session name as the title, the task as the subtitle, then the screenshot as it looks under Appearance", delegate { ExportPowerPoint(); });
             MenuItem(exportMenu, "Guide folder...", "Export clicks.json + screenshots for the click-guide-builder skill (makes a PowerPoint guide)", ExportGuide);
             MenuItem(exportMenu, "Slide pack for Claude...", "One slide per screenshot, grouped by task: a folder Claude turns into the slide pack PowerPoint", ExportSlidePack);
             ShareItems = exportMenu.Items.Cast<ToolStripItem>().ToArray();       // shown by the Share button in the editor's ribbon, not by a button here
@@ -1070,6 +1071,23 @@ namespace SnapLite
                 catch (Exception ex) { MessageBox.Show(FindForm(), "Could not export: " + ex.Message, "Slide pack"); }
             }
         }
+        // a PowerPoint file: a slide for each screen, the session name over the task name over the screenshot, as the screenshots look under Appearance
+        internal string ExportPowerPoint(string forcedPath = null)
+        {
+            if (Doc == null || groups.Count == 0) return null;
+            if (cropMode) { Say("Apply or cancel the crop first."); return null; }
+            string file = forcedPath;
+            if (file == null)
+                using (var d = new SaveFileDialog { Title = "Save the PowerPoint", Filter = "PowerPoint presentation|*.pptx", FileName = string.Join("_", (Doc.Name ?? "Session").Split(System.IO.Path.GetInvalidFileNameChars())), InitialDirectory = Settings.Folder, DefaultExt = "pptx" })
+                { if (d.ShowDialog(FindForm()) != DialogResult.OK) return null; file = d.FileName; }
+            try
+            {
+                Cursor.Current = Cursors.WaitCursor; int n = PptxExport.Write(Doc, file, Doc.ShowText); Cursor.Current = Cursors.Default;
+                Say("Saved a " + n + "-slide PowerPoint to " + file);
+                return file;
+            }
+            catch (Exception ex) { Cursor.Current = Cursors.Default; MessageBox.Show(FindForm(), "Could not export: " + ex.Message, "Export PowerPoint"); return null; }
+        }
         void ExportPictures()
         {
             if (groups.Count == 0) return;
@@ -1082,52 +1100,27 @@ namespace SnapLite
                 Say("Saved " + n + " pictures to " + d.SelectedPath);
             }
         }
-        // a printable guide: each page is a marked-up screen with its numbered instructions underneath
-        void ExportPdf()
+        // a printable guide: a page for each screen, laid out like the PowerPoint slides (session name, task name, the screenshot as it looks under Appearance)
+        internal string ExportPdf(string forcedPath = null)
         {
-            if (groups.Count == 0) return;
-            using (var d = new SaveFileDialog { Filter = "PDF document|*.pdf", FileName = Doc.Name, InitialDirectory = Settings.Folder })
+            if (Doc == null || groups.Count == 0) return null;
+            if (cropMode) { Say("Apply or cancel the crop first."); return null; }
+            string file = forcedPath;
+            if (file == null)
+                using (var d = new SaveFileDialog { Title = "Save the PDF", Filter = "PDF document|*.pdf", FileName = string.Join("_", (Doc.Name ?? "Session").Split(System.IO.Path.GetInvalidFileNameChars())), InitialDirectory = Settings.Folder, DefaultExt = "pdf" })
+                { if (d.ShowDialog(FindForm()) != DialogResult.OK) return null; file = d.FileName; }
+            var pages = new List<Bitmap>();
+            try
             {
-                if (d.ShowDialog(FindForm()) != DialogResult.OK) return;
-                var pages = new List<Bitmap>();
-                try
-                {
-                    for (int i = 0; i < groups.Count; i++)
-                    {
-                        using (var shot = Doc.RenderGroup(groups[i], null))
-                        {
-                            if (shot == null) continue;
-                            int W = Math.Max(1000, shot.Width), pad = W / 30, lineH = W / 46;
-                            float k = (W - pad * 2f) / shot.Width; int sh = (int)(shot.Height * k);
-                            int H = pad + lineH * 2 + sh + pad + groups[i].Count * lineH * 3 / 2 + pad;
-                            var page = new Bitmap(W, H); pages.Add(page);
-                            using (var g = Graphics.FromImage(page))
-                            {
-                                g.Clear(Color.White); g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias; g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                                string heading = groups[i][0].Task.Length > 0 ? groups[i][0].Task : "screen " + (i + 1);
-                                using (var f = new Font(Theme.LabelFamily, lineH * 1.1f, FontStyle.Bold, GraphicsUnit.Pixel)) g.DrawString(Doc.Name + "  —  " + heading, f, new SolidBrush(Theme.Ink), pad, pad);
-                                g.DrawImage(shot, pad, pad + lineH * 2, W - pad * 2, sh);
-                                using (var pen = new Pen(Theme.Rule, 2)) g.DrawRectangle(pen, pad, pad + lineH * 2, W - pad * 2, sh);
-                                int y = pad + lineH * 2 + sh + pad;
-                                using (var f = new Font(Theme.BodyFamily, lineH * 0.85f, GraphicsUnit.Pixel))
-                                    foreach (var s in groups[i])
-                                    {
-                                        float r = lineH * 0.6f;
-                                        using (var b = new SolidBrush(Doc.StepColor)) g.FillEllipse(b, pad, y, r * 2, r * 2);
-                                        using (var nf = new Font(Theme.LabelFamily, r, FontStyle.Bold, GraphicsUnit.Pixel)) using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                                            g.DrawString(s.Seq.ToString(), nf, Brushes.White, new RectangleF(pad, y, r * 2, r * 2), sf);
-                                        g.DrawString(s.Plain, f, new SolidBrush(Theme.Ink), pad + r * 2 + lineH / 2, y + r - f.Height / 2f);
-                                        y += lineH * 3 / 2;
-                                    }
-                            }
-                        }
-                    }
-                    Pdf.Write(d.FileName, pages, 88);
-                    Say("Saved a " + pages.Count + "-page guide to " + d.FileName);
-                }
-                catch (Exception ex) { MessageBox.Show(FindForm(), "Could not export: " + ex.Message, "Export PDF"); }
-                finally { foreach (var p in pages) p.Dispose(); }
+                Cursor.Current = Cursors.WaitCursor;
+                foreach (var sl in PptxExport.Slides(Doc, Doc.ShowText)) pages.Add(PptxExport.Page(sl, 2400));
+                if (pages.Count == 0) { Cursor.Current = Cursors.Default; Say("There are no screens to export."); return null; }
+                Pdf.Write(file, pages, 88); Cursor.Current = Cursors.Default;
+                Say("Saved a " + pages.Count + "-page guide to " + file);
+                return file;
             }
+            catch (Exception ex) { Cursor.Current = Cursors.Default; MessageBox.Show(FindForm(), "Could not export: " + ex.Message, "Export PDF"); return null; }
+            finally { foreach (var p in pages) p.Dispose(); }
         }
         protected override void Dispose(bool disposing) { if (disposing && baseBmp != null) baseBmp.Dispose(); base.Dispose(disposing); }
     }

@@ -456,6 +456,27 @@ namespace SnapLite
                     call("DeleteSelection", null); check(doc.Groups().Count == 1 && doc.Steps.Count == n0 - g0 - g2, "screens 1 and 3 selected together are deleted together, with their steps");
                     call("Undo", null); check(doc.Groups().Count == 3 && doc.Steps.Count == n0, "undo brings both back");
                 }
+                // PowerPoint: a slide per screen, session name as the title, task as the subtitle, the screenshot with or without the step texts
+                {
+                    string pOn = Path.Combine(dir, "session-with-text.pptx"), pOff = Path.Combine(dir, "session-without-text.pptx");
+                    // no question is asked: the screenshots are exported as Appearance has them
+                    bool showWas = doc.ShowText; doc.ShowText = true; call("ExportPowerPoint", new object[] { pOn }); doc.ShowText = false; call("ExportPowerPoint", new object[] { pOff }); doc.ShowText = showWas;
+                    check(File.Exists(pOn) && File.Exists(pOff) && doc.ShowText == showWas, "the PowerPoint is exported as Appearance has the step text (on and off), and the setting is left as it was");
+                    string pdfOn = Path.Combine(dir, "session-with-text.pdf"), pdfOff = Path.Combine(dir, "session-without-text.pdf");
+                    doc.ShowText = true; call("ExportPdf", new object[] { pdfOn }); doc.ShowText = false; call("ExportPdf", new object[] { pdfOff }); doc.ShowText = showWas;
+                    using (var pg = PptxExport.Page(PptxExport.Slides(doc, true)[2], 1200)) pg.Save(Path.Combine(dir, "pdf-page3.png"), ImageFormat.Png);
+                    string pdfHead = File.Exists(pdfOn) ? System.Text.Encoding.ASCII.GetString(File.ReadAllBytes(pdfOn), 0, 5) : "";
+                    check(pdfHead == "%PDF-" && File.Exists(pdfOff) && new FileInfo(pdfOn).Length != new FileInfo(pdfOff).Length, "the PDF has the same pages, with and without the step text (" + (File.Exists(pdfOn) ? new FileInfo(pdfOn).Length / 1024 : 0) + " KB)");
+                    using (var zf = System.IO.Compression.ZipFile.OpenRead(pOn))
+                    {
+                        int slidesN = zf.Entries.Count(e => e.FullName.StartsWith("ppt/slides/slide") && e.FullName.EndsWith(".xml")), media = zf.Entries.Count(e => e.FullName.StartsWith("ppt/media/"));
+                        bool wellFormed = true; foreach (var e in zf.Entries.Where(e => e.FullName.EndsWith(".xml") || e.FullName.EndsWith(".rels"))) { try { using (var st = e.Open()) new System.Xml.XmlDocument().Load(st); } catch { wellFormed = false; } }
+                        check(slidesN == doc.Groups().Count && media == slidesN && wellFormed, "the .pptx has a slide and a picture for each of the " + doc.Groups().Count + " screens, and every part is well-formed XML");
+                        var s1 = zf.GetEntry("ppt/slides/slide2.xml"); string x1; using (var rd = new StreamReader(s1.Open())) x1 = rd.ReadToEnd();
+                        check(x1.Contains(System.Security.SecurityElement.Escape(doc.Name)) && x1.Contains(System.Security.SecurityElement.Escape(doc.Groups()[1][0].Task)), "slide 2 has the session name as its title and its task as the subtitle");
+                    }
+                    check(new FileInfo(pOn).Length != new FileInfo(pOff).Length, "the step texts change the pictures");
+                }
                 // the library: Select ticks the tiles, Select all, and a Delete button that says how many
                 {
                     var lv = new LibraryView { Dock = DockStyle.Fill }; var lh = new Form { Width = 1200, Height = 700, StartPosition = FormStartPosition.Manual, Location = new Point(60, 60) }; lh.Controls.Add(lv); lh.Show(); Application.DoEvents();
