@@ -37,7 +37,8 @@ if (TEST) app.setPath('userData', path.join(TEST, 'userdata'));
 const SETTINGS = path.join(app.getPath('userData'), 'settings.json');
 const defaults = {
   folder: path.join(app.getPath('pictures'), 'XL-Capture'), copy: true, editor: true, delay: 0, cursor: false, mic: true, micId: '', videoDelay: 0,
-  tab: 'image', imgSel: 'area', sesTarget: 'pick', sesTyping: true, sesScroll: true, sesOpenIn: 'editor', sesTemplate: '', sesDelay: 0,
+  tab: 'image', imgSel: 'area', sesTarget: 'pick', sesTyping: true, sesScroll: true, sesOpenIn: 'editor', sesTemplate: '', sesDelay: 0, theme: 'system',
+  vidCursor: true, vidHighlight: true, vidHighlightColor: '#FFD400', vidClick: true, vidClickColor: '#D62B2B',
 };
 let settings = { ...defaults };
 try { settings = { ...defaults, ...JSON.parse(fs.readFileSync(SETTINGS, 'utf8')) }; } catch {}
@@ -304,12 +305,55 @@ const closeFrame = () => { if (frame && !frame.isDestroyed()) frame.close(); fra
 
 function stopRecording() { if (panel) panel.webContents.send('rec:command', 'stop'); }
 
-ipcMain.handle('rec:info', () => (rec ? { displayId: rec.displayId, bounds: rec.bounds, rect: rec.rect, scale: rec.scale, mic: settings.mic, micId: settings.micId } : null));
+ipcMain.handle('rec:info', () => (rec ? { displayId: rec.displayId, bounds: rec.bounds, rect: rec.rect, scale: rec.scale, mic: settings.mic, micId: settings.micId,
+  cursor: settings.vidCursor, highlight: settings.vidHighlight, highlightColor: settings.vidHighlightColor, clicks: settings.vidClick, clickColor: settings.vidClickColor } : null));
+
+// ---- the pointer while a video records: where it is (as fractions of what is recorded) and whether the button is down. The panel keeps the path
+// and draws XL-Capture's pointer, highlight and click rings; the global listener (the same one sessions use) tells it about the button.
+let cursorWatch = null;
+function cursorStop() {
+  const w = cursorWatch; cursorWatch = null; if (!w || !w.uio) return;
+  try { w.uio.off('mousedown', w.dn); w.uio.off('mouseup', w.up); w.uio.stop(); } catch {}
+}
+ipcMain.handle('cursor:start', () => {
+  cursorStop(); cursorWatch = { down: false, uio: null };
+  const w = cursorWatch;
+  try {
+    const uio = require('uiohook-napi').uIOhook;
+    w.dn = (e) => { if (e.button === 1) w.down = true; }; w.up = (e) => { if (e.button === 1) w.down = false; };
+    uio.on('mousedown', w.dn); uio.on('mouseup', w.up); uio.start(); w.uio = uio;
+    return true;
+  } catch { return false; }                                  // without the listener the path is kept but no clicks
+});
+ipcMain.handle('cursor:now', () => {
+  if (!rec || !rec.bounds) return null;
+  const p = screen.getCursorScreenPoint(), r = rec.rect ?? { x: 0, y: 0, width: rec.bounds.width, height: rec.bounds.height };
+  return { x: (p.x - rec.bounds.x - r.x) / r.width, y: (p.y - rec.bounds.y - r.y) / r.height, down: !!(cursorWatch && cursorWatch.down) };
+});
+ipcMain.on('cursor:stop', () => cursorStop());
+
+// the copy of the recording without the pointer: it arrives in pieces while recording and is kept beside the video, in the hidden .xl-capture folder
+let cleanTmp = null;
+const cleanReset = () => { if (cleanTmp) { try { fs.rmSync(cleanTmp, { force: true }); } catch {} } cleanTmp = null; };
+ipcMain.handle('rec:clean-chunk', async (_e, bytes) => { if (!cleanTmp) cleanTmp = path.join(os.tmpdir(), `xl-capture-clean-${process.pid}-${Date.now()}.part`); await fs.promises.appendFile(cleanTmp, Buffer.from(bytes)); return true; });
+ipcMain.on('rec:clean-reset', () => cleanReset());
+const cleanCopyOf = (p) => path.join(path.dirname(p), '.xl-capture', path.basename(p, path.extname(p)) + '.clean' + path.extname(p));
 ipcMain.on('rec:state', (_e, state) => { if (rec) rec.state = state; updateTray(); });
-ipcMain.on('rec:cancel', () => { if (panel) panel.close(); });
-ipcMain.handle('rec:save', async (_e, { bytes, ext }) => {
+ipcMain.on('rec:cancel', () => { cursorStop(); cleanReset(); if (panel) panel.close(); });
+ipcMain.handle('rec:save', async (_e, { bytes, ext, cursor }) => {
+  cursorStop();
   const file = freeName(folder(), `Recording ${stamp()}`, ext === 'webm' ? '.webm' : '.mp4');
   await fs.promises.writeFile(file, Buffer.from(bytes));
+  // the pointer's path, and the copy without the pointer, so the pointer and its effects can be changed in the editor
+  if (cursor && cleanTmp && fs.existsSync(cleanTmp) && fs.statSync(cleanTmp).size > 1000) {
+    try {
+      const dest = cleanCopyOf(file); await fs.promises.mkdir(path.dirname(dest), { recursive: true });
+      if (MAC) execFile('/usr/bin/chflags', ['hidden', path.dirname(dest)], () => {});
+      await fs.promises.copyFile(cleanTmp, dest);
+      await fs.promises.writeFile(file + '.cursor', cursor);
+    } catch {}
+  }
+  cleanReset();
   if (panel) panel.close();
   notifyLibrary();
   showEditor(file);
@@ -459,6 +503,7 @@ ipcMain.handle('settings:get', () => ({ ...settings, keys: KEYS, mac: MAC, keysF
 ipcMain.handle('settings:set', (_e, patch) => {
   for (const k of Object.keys(defaults)) if (k in patch && k !== 'folder') settings[k] = patch[k];
   saveSettings();
+  if ('theme' in patch) for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('settings:changed');      // light or dark: one choice for every window
   return settings;
 });
 ipcMain.handle('settings:choose-folder', async (e) => {
@@ -495,7 +540,51 @@ ipcMain.handle('file:open-dialog', async (e) => {
   for (const p of r.filePaths) opened.add(path.resolve(p));
   return r.filePaths;
 });
-ipcMain.handle('file:trash', async (_e, p) => { if (!allowed(p)) return false; await shell.trashItem(p); notifyLibrary(); return true; });
+const sidecars = (p) => [p + '.cursor', cleanCopyOf(p), path.join(path.dirname(p), '.xl-capture', path.basename(p)), path.join(path.dirname(p), '.xl-capture', path.basename(p) + '.json')];
+ipcMain.handle('file:trash', async (_e, p) => {
+  if (!allowed(p)) return false;
+  await shell.trashItem(p);
+  for (const side of sidecars(p)) if (fs.existsSync(side)) await shell.trashItem(side).catch(() => {});
+  notifyLibrary(); return true;
+});
+// what the editor needs to change a recording's pointer: its path, and the copy without the pointer
+ipcMain.handle('video:cursor', async (_e, p) => {
+  if (!allowed(p)) return null;
+  try {
+    const text = await fs.promises.readFile(p + '.cursor', 'utf8'), clean = cleanCopyOf(p);
+    return { track: text, cleanUrl: fs.existsSync(clean) && fs.statSync(clean).size > 1000 ? mediaUrl(clean) : null };
+  } catch { return null; }
+});
+// several at once (the library's Select): each goes to the Trash with the marks kept beside it, and the library is told once
+ipcMain.handle('file:trash-many', async (_e, paths) => {
+  let n = 0;
+  for (const p of paths) {
+    if (!allowed(p)) continue;
+    try {
+      await shell.trashItem(p); n++;
+      for (const side of sidecars(p)) if (fs.existsSync(side)) await shell.trashItem(side).catch(() => {});
+    } catch {}
+  }
+  notifyLibrary();
+  return n;
+});
+// a PowerPoint or PDF made from a session: the save window opens straight away (pick), the file is written once its pages are made (write)
+const exportTargets = new Set();
+ipcMain.handle('session:pick-file', async (e, { title, name, ext, label }) => {
+  const r = await dialog.showSaveDialog(BrowserWindow.fromWebContents(e.sender), { title, defaultPath: path.join(folder(), `${name}.${ext}`), filters: [{ name: label, extensions: [ext] }] });
+  if (r.canceled || !r.filePath) return null;
+  const dest = r.filePath.toLowerCase().endsWith(`.${ext}`) ? r.filePath : `${r.filePath}.${ext}`;
+  exportTargets.add(path.resolve(dest));
+  return dest;
+});
+ipcMain.handle('session:write-file', async (_e, { path: dest, bytes }) => {
+  const full = path.resolve(dest);
+  if (!exportTargets.delete(full)) throw new Error('That file was not chosen in the save window.');
+  await fs.promises.writeFile(full, Buffer.from(bytes));
+  notifyLibrary();
+  shell.showItemInFolder(full);
+  return full;
+});
 ipcMain.on('file:reveal', (_e, p) => { if (allowed(p)) shell.showItemInFolder(p); });
 ipcMain.handle('clipboard:image', async (_e, bytes) => { await copyPng(Buffer.from(bytes)); return true; });
 

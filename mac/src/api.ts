@@ -1,7 +1,8 @@
 // What the app (electron/preload.cjs) offers the pages.
 export interface Settings {
   folder: string; copy: boolean; editor: boolean; delay: number; cursor: boolean; mic: boolean; micId: string; videoDelay: number;
-  tab: 'image' | 'video' | 'session'; sesTarget: 'pick' | 'all'; sesTyping: boolean; sesScroll: boolean; sesOpenIn: 'editor' | 'folder'; sesTemplate: string; sesDelay: number;
+  tab: 'image' | 'video' | 'session'; sesTarget: 'pick' | 'all'; sesTyping: boolean; sesScroll: boolean; sesOpenIn: 'editor' | 'folder'; sesTemplate: string; sesDelay: number; theme: 'system' | 'light' | 'dark';
+  vidCursor: boolean; vidHighlight: boolean; vidHighlightColor: string; vidClick: boolean; vidClickColor: string;
   keys: { area: string; window: string; screen: string; video: string; session: string }; mac: boolean; keysFailed: string[];
 }
 export interface Item { path: string; name: string; kind: 'image' | 'video' | 'session'; time: number; size: number; url: string; steps?: number; screens?: number; title?: string }
@@ -13,7 +14,7 @@ export interface Step {
   url?: string; title?: string; label?: string; role?: string; task?: string; actionCode?: string; param?: string;
   stepText?: string; stepTextEdited?: boolean; boxEdited?: boolean; badgePos?: { x: number; y: number } | null; boxRound?: number; textPos?: { x: number; y: number } | null;
   crop?: { x: number; y: number; w: number; h: number } | null; frameFrom?: string; decor?: boolean;
-  _f: boolean; _a: boolean; _c: boolean;
+  _f: boolean; _a: boolean; _c: boolean; _src?: { f?: string; a?: string; c?: string };
   [k: string]: unknown;
 }
 export interface SessionStyle {
@@ -22,7 +23,7 @@ export interface SessionStyle {
   [k: string]: unknown;
 }
 export interface SessionDoc { id: string; name: string; startedAt: number; style: SessionStyle; procedure: Record<string, unknown> | null; steps: Step[] }
-export interface RecInfo { displayId: number; bounds: { x: number; y: number; width: number; height: number }; rect: { x: number; y: number; width: number; height: number } | null; scale: number; mic: boolean; micId: string }
+export interface RecInfo { displayId: number; bounds: { x: number; y: number; width: number; height: number }; rect: { x: number; y: number; width: number; height: number } | null; scale: number; mic: boolean; micId: string; cursor: boolean; highlight: boolean; highlightColor: string; clicks: boolean; clickColor: string }
 
 export interface XL {
   platform: string;
@@ -40,6 +41,10 @@ export interface XL {
   readFile(p: string): Promise<Uint8Array>;
   openDialog(): Promise<string[]>;
   trash(p: string): Promise<boolean>;
+  trashMany(paths: string[]): Promise<number>;
+  pickFile(req: { title: string; name: string; ext: string; label: string }): Promise<string | null>;
+  writeFile(req: { path: string; bytes: Uint8Array }): Promise<string>;
+  onSettingsChanged(fn: () => void): () => void;
   reveal(p: string): void;
   copyImage(bytes: Uint8Array): Promise<boolean>;
   loadProject(p: string): Promise<{ objects: unknown[]; original: Uint8Array } | null>;
@@ -52,7 +57,13 @@ export interface XL {
   recInfo(): Promise<RecInfo | null>;
   recState(s: string): void;
   recCancel(): void;
-  recSave(v: { bytes: Uint8Array; ext: string }): Promise<string>;
+  recSave(v: { bytes: Uint8Array; ext: string; cursor?: string | null }): Promise<string>;
+  cursorStart(): Promise<boolean>;
+  cursorNow(): Promise<{ x: number; y: number; down: boolean } | null>;
+  cursorStop(): void;
+  cleanChunk(bytes: Uint8Array): Promise<boolean>;
+  cleanReset(): void;
+  videoCursor(p: string): Promise<{ track: string; cleanUrl: string | null } | null>;
   onRecCommand(fn: (c: string) => void): () => void;
   sessionCmd(c: 'stop' | 'pause' | 'restart' | 'cancel'): void;
   sessionState(): Promise<{ count: number; paused: boolean; last: string } | null>;

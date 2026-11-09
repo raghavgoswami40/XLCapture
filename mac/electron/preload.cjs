@@ -20,6 +20,10 @@ contextBridge.exposeInMainWorld('xl', {
   readFile: (p) => ipcRenderer.invoke('file:read', p),
   openDialog: () => ipcRenderer.invoke('file:open-dialog'),
   trash: (p) => ipcRenderer.invoke('file:trash', p),
+  trashMany: (paths) => ipcRenderer.invoke('file:trash-many', paths),
+  pickFile: (req) => ipcRenderer.invoke('session:pick-file', req),
+  writeFile: (req) => ipcRenderer.invoke('session:write-file', req),
+  onSettingsChanged: on('settings:changed'),
   reveal: (p) => ipcRenderer.send('file:reveal', p),
   copyImage: (bytes) => ipcRenderer.invoke('clipboard:image', bytes),
   loadProject: (p) => ipcRenderer.invoke('project:load', p),
@@ -34,6 +38,12 @@ contextBridge.exposeInMainWorld('xl', {
   recState: (s) => ipcRenderer.send('rec:state', s),
   recCancel: () => ipcRenderer.send('rec:cancel'),
   recSave: (v) => ipcRenderer.invoke('rec:save', v),
+  cursorStart: () => ipcRenderer.invoke('cursor:start'),
+  cursorNow: () => ipcRenderer.invoke('cursor:now'),
+  cursorStop: () => ipcRenderer.send('cursor:stop'),
+  cleanChunk: (bytes) => ipcRenderer.invoke('rec:clean-chunk', bytes),
+  cleanReset: () => ipcRenderer.send('rec:clean-reset'),
+  videoCursor: (p) => ipcRenderer.invoke('video:cursor', p),
   onRecCommand: on('rec:command'),
 
   // sessions: the recording panel, the hidden page that watches a screen, and the session editor

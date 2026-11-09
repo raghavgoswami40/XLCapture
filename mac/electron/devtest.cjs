@@ -8,13 +8,13 @@ const path = require('node:path');
 module.exports = async function devtest(x) {
   const shots = path.join(x.TEST, 'shots'), log = [];
   fs.rmSync(x.TEST + '/captures', { recursive: true, force: true });
-  fs.mkdirSync(shots, { recursive: true });
+  fs.mkdirSync(shots, { recursive: true }); try { fs.rmSync(path.join(x.TEST, 'check.partial.log'), { force: true }); } catch {}
   x.settings.mic = false; x.settings.delay = 0; x.settings.videoDelay = 0;
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const until = async (fn, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await wait(100); } return null; };
-  const check = (name, ok, detail = '') => { log.push(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ': ' + detail : ''}`); };
+  const check = (name, ok, detail = '') => { const line = `${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ': ' + detail : ''}`; log.push(line); try { fs.appendFileSync(path.join(x.TEST, 'check.partial.log'), line.slice(0, 300) + String.fromCharCode(10)); } catch {} };
   const shot = async (w, name) => { if (w && !w.isDestroyed()) fs.writeFileSync(path.join(shots, name + '.png'), (await w.webContents.capturePage()).toPNG()); };
-  const js = (w, code) => w.webContents.executeJavaScript(`(async () => { try { return await (${code}); } catch (e) { return { __error: String(e && e.stack || e) }; } })()`).then((v) => { if (v && v.__error) throw new Error(`${v.__error}
+  const js = (w, code) => w.webContents.executeJavaScript(`(async () => { try { return await (${code}); } catch (e) { return { __error: String(e && e.stack || e) }; } })()`).catch((e) => { throw new Error(String(e.message) + ' IN: ' + code.slice(0, 160)); }).then((v) => { if (v && v.__error) throw new Error(`${v.__error}
   in: ${code.slice(0, 120)}`); return v; });
   app.on('web-contents-created', (_e, wc) => wc.on('console-message', (ev) => { if (ev.level === 'error' || ev.level === 3) log.push(`console: ${ev.message}`); }));
   const mouse = async (w, type, px, py) => { w.webContents.sendInputEvent({ type, x: Math.round(px), y: Math.round(py), button: 'left', clickCount: 1 }); await wait(30); };
@@ -24,6 +24,7 @@ module.exports = async function devtest(x) {
     await mouse(w, 'mouseUp', r.x + x2, r.y + y2);
   };
   const key = async (w, keyCode, modifiers = []) => { w.webContents.sendInputEvent({ type: 'keyDown', keyCode, modifiers }); if (keyCode.length === 1 && !modifiers.length) w.webContents.sendInputEvent({ type: 'char', keyCode }); w.webContents.sendInputEvent({ type: 'keyUp', keyCode, modifiers }); await wait(60); };
+  let pptWithout = 0;
   const files = () => (fs.existsSync(x.settings.folder) ? fs.readdirSync(x.settings.folder) : []);
 
   // the session editor, on a session file in the captures folder (a recorded one, or one made from pictures of a page)
@@ -72,7 +73,7 @@ module.exports = async function devtest(x) {
     await wait(600); await shot(home, '01-home');
     const hubInfo = await js(home, `({ tabs: document.querySelectorAll('.rail .rtab').length, big: document.querySelector('.bigbtn b').textContent, chips: document.querySelectorAll('.chips kbd').length, card: !!document.querySelector('.fcard'), editorBtn: !!document.querySelector('.hub footer .btn.outline') })`);
     check('capture window has the Windows layout (tabs, card, round button)', hubInfo.tabs === 3 && hubInfo.big === 'Capture' && hubInfo.chips >= 2 && hubInfo.card && hubInfo.editorBtn, JSON.stringify(hubInfo));
-    await js(home, `document.querySelectorAll('.rtab')[1].click()`); await wait(400); await shot(home, '02-home-video');
+    await js(home, `document.querySelectorAll('.rtab')[1].click()`); await wait(1500); await shot(home, '02-home-video');
     await js(home, `document.querySelectorAll('.rtab')[2].click()`); await wait(400); await shot(home, '02b-home-session');
     const sesBtn = await until(() => js(home, `(() => { const t = document.querySelector('.bigbtn b').textContent + '/' + document.querySelectorAll('.fcol h3')[0].textContent; return t === 'Record/Session' ? t : null; })()`), 4000);
     check('Sessions tab shows Record', sesBtn === 'Record/Session', String(sesBtn));
@@ -176,22 +177,32 @@ module.exports = async function devtest(x) {
     const vid = await until(() => files().find((f) => /^Recording .*\.(mp4|webm)$/.test(f) && !before.has(f)), 20000);
     check('recording saved', !!vid, vid ? `${vid} (${fs.statSync(path.join(x.settings.folder, vid)).size} bytes)` : 'none');
     const ed3 = x.wins().editor;
-    const dur = await until(() => js(ed3, `(() => { const v = document.querySelector('.player video'); return v && v.videoWidth ? [v.videoWidth, v.videoHeight, document.querySelector('.player .time').textContent] : null; })()`), 15000);
+    const dur = await until(() => js(ed3, `(() => { const c = document.querySelector('.player .vcanvas'); const t = document.querySelector('.player .time'); return c && c.width > 10 && t && !t.textContent.endsWith('/ 0:00.0') ? [c.width, c.height, t.textContent] : null; })()`), 15000);
     check('recording opens in the editor and plays', !!dur, dur ? dur.join(' ') : '');
     await wait(500); await shot(ed3, '11-video');
+    // the pointer's path and the copy without the pointer were kept beside it
+    const curFile = path.join(x.settings.folder, vid + '.cursor'), cleanFile = path.join(x.settings.folder, '.xl-capture', vid.replace(/\.[^.]+$/, '') + '.clean' + path.extname(vid));
+    await until(() => fs.existsSync(cleanFile), 5000);
+    const curText = fs.existsSync(curFile) ? fs.readFileSync(curFile, 'utf8') : '';
+    check('the pointer path is saved beside the recording', /^#fx /.test(curText) && curText.split('\n').length > 20, `${curText.split('\n').length} lines; ${curText.split('\n')[0]}`);
+    check('a copy without the pointer is kept in the hidden folder', fs.existsSync(cleanFile) && fs.statSync(cleanFile).size > 1000, fs.existsSync(cleanFile) ? fs.statSync(cleanFile).size + ' bytes' : 'missing');
+    log.push('pointer hidden by the system: ' + /ptr=1/.test(curText));
+    check('the editor offers the cursor controls for it', await js(ed3, `!document.querySelector('.player .vbar .btn[title^="Change the pointer"]').hidden`));
 
     // keep a part
     if (dur) {
-      await js(ed3, `document.querySelector('.player video').currentTime = 0.8`); await wait(400); ed3.focus(); await key(ed3, 'I');
-      await js(ed3, `document.querySelector('.player video').currentTime = 2.4`); await wait(400); await key(ed3, 'O');
+      const tlAt = async (sec) => { const r = await js(ed3, `(() => { const b = document.querySelector('.player .vtl').getBoundingClientRect(); const m = /\\/ (\\d+):([\\d.]+)/.exec(document.querySelector('.player .time').textContent); return { l: b.left, w: b.width, y: b.top + 12, tot: Number(m[1]) * 60 + Number(m[2]) }; })()`); await mouse(ed3, 'mouseDown', r.l + (sec / r.tot) * r.w, r.y); await mouse(ed3, 'mouseUp', r.l + (sec / r.tot) * r.w, r.y); await wait(300); };
+      ed3.focus(); await tlAt(0.8); await key(ed3, 'I'); await tlAt(2.4); await key(ed3, 'O');
       await shot(ed3, '12-video-markers');
       const before2 = new Set(files());
       await js(ed3, `[...document.querySelectorAll('.controls .btn')].find((b) => b.textContent.includes('Keep only')).click()`);
+      await wait(300);
+      await js(ed3, `[...document.querySelectorAll('.controls .btn')].find((b) => b.textContent.includes('Export video')).click()`);
       await wait(700); await shot(ed3, '13-video-busy');
       const out = await until(() => files().find((f) => /\(edited\)\.(mp4|webm)$/.test(f) && !before2.has(f)), 20000);
       check('kept part saved as a new video', !!out, out ?? '');
-      const dur2 = await until(() => js(ed3, `(() => { const v = document.querySelector('.player video'); const t = document.querySelector('.player .time'); return v && v.videoWidth && t && !t.textContent.endsWith('0:00.0') ? t.textContent : null; })()`), 15000);
-      check('the new video is about 1.6 s long', !!dur2 && /0:01\.[4-9]|0:02\.0/.test(dur2), dur2 ?? '');
+      const dur2 = await until(() => js(ed3, `(() => { const t = document.querySelector('.player .time'); const c = document.querySelector('.player .vcanvas'); return c && c.width > 10 && t && !t.textContent.endsWith('/ 0:00.0') && !document.querySelector('.player .busy') ? t.textContent : null; })()`), 15000);
+      check('the new video is about 1.6 s long', !!dur2 && /\/ 0:01\.[4-9]|\/ 0:02\.0/.test(dur2), dur2 ?? '');
       await wait(400); await shot(ed3, '14-video-kept');
     }
 
@@ -210,7 +221,7 @@ module.exports = async function devtest(x) {
     await wait(1500);
     if (p2) { await js(p2, `document.querySelector('.pbtn[title^="Cancel"]').click()`); }
     await until(() => !x.wins().panel, 5000);
-    check('Cancel throws the recording away', !files().some((f) => /^Recording/.test(f) && !before.has(f) && f !== vid && !/edited/.test(f)));
+    check('Cancel throws the recording away', !files().some((f) => /^Recording.*[.](mp4|webm)$/.test(f) && !before.has(f) && f !== vid && !/edited/.test(f)));
 
     }
 
@@ -241,6 +252,288 @@ module.exports = async function devtest(x) {
       const back = ct.parse(fs.readFileSync(path.join(x.settings.folder, file)));
       check('a session file written here reads back with its pictures', back.steps.length === 4 && back.steps[0].frame.equals(p1) && back.steps[2].rec.breakBefore === true && back.steps[0].rec.label === 'Save');
       await editorChecks(file, 'synthetic');
+    }
+
+    // ---- tasks, several screens at once, PowerPoint and PDF, the library's Select, and light / dark
+    {
+      const ct = require('./ctsess.cjs');
+      const { BrowserWindow, nativeImage, dialog } = require('electron');
+      const JSZip = require('jszip');
+      const pic = async (bg, label) => {
+        const w = new BrowserWindow({ show: false, useContentSize: true, width: 1200, height: 750 });
+        await w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent('<body style="margin:0;background:' + bg + ';font:28px sans-serif"><h1 style="margin:40px">' + label + '</h1><button style="position:absolute;left:100px;top:200px;width:300px;height:90px;font-size:28px">Save</button></body>'));
+        await wait(300);
+        const png = (await w.webContents.capturePage()).toPNG(); w.destroy(); return png;
+      };
+      const frames = [await pic('#eef', 'Screen one'), await pic('#fed', 'Screen two'), await pic('#efe', 'Screen three'), await pic('#ffe', 'Screen four'), await pic('#eff', 'Screen five')];
+      const size = nativeImage.createFromBuffer(frames[0]).getSize();
+      const rec = (n, o) => ct.newRecord({ kind: 'click', ts: 1767268800000 + n * 1000, vw: size.width, vh: size.height, role: 'Button', x: 250, y: 245, box: { x: 100, y: 200, w: 300, h: 90 }, label: 'Save', url: 'app://Test/' + n, ...o });
+      const steps = [
+        { rec: rec(1, { breakBefore: true }), frame: frames[0] }, { rec: rec(2, { label: 'Second step' }) },
+        { rec: rec(3, { breakBefore: true }), frame: frames[1] }, { rec: rec(4, { breakBefore: true }), frame: frames[2] },
+        { rec: rec(5, { breakBefore: true }), frame: frames[3] }, { rec: rec(6, { breakBefore: true }), frame: frames[4] },
+      ];
+      const file = 'Task session (20260102120000).clicktrail';
+      ct.save(path.join(x.settings.folder, file), { id: '20260102120000', name: 'Month end close', startedAt: 1767268800000, style: { ...ct.DEFAULT_STYLE }, procedure: null, steps });
+      x.showEditor(path.join(x.settings.folder, file));
+      const sed = await until(() => { const e = x.wins().editor; return e && e.isVisible() && e; });
+      await until(() => js(sed, `document.querySelectorAll('.sview .screenrow').length === 5`), 15000);
+      sed.focus(); await wait(500);
+      const q = (code) => js(sed, code);
+      const rowsInfo = () => q(`[...document.querySelectorAll('.sview .steps .row')].map((r) => (r.classList.contains('taskrow') ? 'T:' + r.querySelector('b').textContent + '|' + r.querySelector('.sub').textContent : r.classList.contains('screenrow') ? 'S:' + r.querySelector('b').textContent : 'p:' + r.querySelector('.txt').textContent))`);
+      const clickRow = (idx, mods = {}) => q(`document.querySelectorAll('.sview .steps .row')[${idx}].dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: ${!!mods.ctrl}, shiftKey: ${!!mods.shift} }))`);
+      const screenRow = (n) => q(`[...document.querySelectorAll('.sview .steps .row')].findIndex((r) => r.classList.contains('screenrow') && r.querySelector('b').textContent === 'Screen ${n}')`);
+      const selectedCount = () => q(`document.querySelectorAll('.sview .steps .row[aria-selected="true"]').length`);
+      const menuItem = async (btnText, itemText) => {
+        await q(`[...document.querySelectorAll('.sview .btn')].find((b) => b.textContent.trim().startsWith(${JSON.stringify(btnText)})).click()`); await wait(150);
+        await q(`[...document.querySelectorAll('.menu .item')].find((b) => b.textContent.startsWith(${JSON.stringify(itemText)})).click()`); await wait(250);
+      };
+      const setField = (label, value) => q(`(() => { const i = document.querySelector('.dform [aria-label=${JSON.stringify(label)}]'); i.value = ${JSON.stringify(String(value))}; })()`);
+
+      // group screens 1-2 into a task, 3-4 into another
+      await clickRow(await screenRow(1)); await menuItem('Task', 'Group screens into a task');
+      await setField('Task name', 'Sign in'); await setField('From screen', 1); await setField('To screen', 2);
+      await q(`document.querySelector('.dcard .btn.primary').click()`); await wait(300);
+      await menuItem('Task', 'Group screens into a task');
+      await setField('Task name', 'Reports'); await setField('From screen', 3); await setField('To screen', 4);
+      await q(`document.querySelector('.dcard .btn.primary').click()`); await wait(300);
+      let rows = await rowsInfo();
+      check('screens can be grouped into tasks, each with a heading', rows.includes('T:Sign in|2 screens  ·  3 steps') && rows.includes('T:Reports|2 screens  ·  2 steps'), rows.filter((r) => r.startsWith('T:')).join(' ; '));
+      await shot(sed, 'm-30-tasks');
+
+      // pick several screens (click, Shift+click) and a separate one (Ctrl+click)
+      await clickRow(await screenRow(3)); await clickRow(await screenRow(4), { shift: true });
+      const shiftCount = await selectedCount();
+      await clickRow(await screenRow(1), { ctrl: true });
+      const ctrlCount = await selectedCount();
+      check('several rows can be picked with Shift and Ctrl', shiftCount >= 2 && ctrlCount === shiftCount + 1, `${shiftCount} then ${ctrlCount}`);
+      await shot(sed, 'm-31-multi-select');
+
+      // drag screen 5 onto the "Sign in" heading: it joins that task, at its start
+      const drag = (fromIdx, toIdx, upper) => q(`(() => {
+        const rs = document.querySelectorAll('.sview .steps .row'), a = rs[${fromIdx}], b = rs[${toIdx}], dt = new DataTransfer();
+        a.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+        const r = b.getBoundingClientRect(), y = r.top + r.height * ${upper ? 0.2 : 0.8};
+        b.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, clientY: y, dataTransfer: dt }));
+        const line = document.querySelectorAll('.dropabove, .dropbelow').length;
+        b.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, clientY: y, dataTransfer: dt }));
+        a.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
+        return line;
+      })()`);
+      await clickRow(await screenRow(5));
+      const headIdx = (await rowsInfo()).findIndex((r) => r.startsWith('T:Sign in'));
+      const lineShown = await drag(await screenRow(5), headIdx, true); await wait(400);
+      rows = await rowsInfo();
+      const tasksNow = rows.filter((r) => r.startsWith('T:'));
+      check('dragging a screen onto a task moves it into the task', lineShown === 1 && tasksNow[0] === 'T:Sign in|3 screens  ·  4 steps', `${lineShown} line; ${tasksNow.join(' ; ')}`);
+      check('the moved screen comes first in its task', rows[1] === 'S:Screen 1' && rows.indexOf('S:Screen 4') > rows.indexOf('T:Reports|2 screens  ·  2 steps'), rows.filter((r) => !r.startsWith('p:')).join(' '));
+      await shot(sed, 'm-32-after-drag');
+      // out of any task: drag screen 1 below the last row
+      const last = (await rowsInfo()).length - 1;
+      await clickRow(await screenRow(1));
+      await drag(await screenRow(1), last, false); await wait(300);
+      rows = await rowsInfo();
+      check('a screen dragged to the end leaves in the task it lands in', rows.filter((r) => r.startsWith('T:')).length === 2, rows.filter((r) => r.startsWith('T:')).join(' ; '));
+      await q(`document.querySelectorAll('.sview .tools .btn.icon')[0].click()`); await wait(200); await q(`document.querySelectorAll('.sview .tools .btn.icon')[0].click()`); await wait(200);   // undo twice
+
+      // delete several screens at once, then undo
+      rows = await rowsInfo(); const before = rows.filter((r) => r.startsWith('S:')).length;
+      await clickRow(await screenRow(2)); await clickRow(await screenRow(3), { ctrl: true });
+      await key(sed, 'Delete'); await wait(400);
+      const after = (await rowsInfo()).filter((r) => r.startsWith('S:')).length;
+      check('several screens are deleted together with Delete', after === before - 2, `${before} -> ${after}`);
+      await key(sed, 'Z', ['control']); await wait(300);
+      check('Undo brings the deleted screens back', (await rowsInfo()).filter((r) => r.startsWith('S:')).length === before);
+      // deleting a screen's first step must not lose its picture
+      await clickRow(await screenRow(1)); await q(`document.querySelectorAll('.sview .steps .steprow')[0].dispatchEvent(new MouseEvent('click', { bubbles: true }))`);
+      await key(sed, 'Delete'); await wait(400);
+      const pictured = await until(() => q(`(() => { const c = document.querySelector('.sstage canvas'); return c && c.width > 400 ? c.width : 0; })()`), 4000);
+      check('the screen keeps its picture when its first step is deleted', !!pictured, String(pictured));
+      await key(sed, 'Z', ['control']); await wait(300);
+
+      // PowerPoint and PDF: the save window comes first, then the file, laid out as the screenshots look under Appearance
+      const out = path.join(x.TEST, 'export'); fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(out, { recursive: true });
+      let shownFilter = '';
+      dialog.showSaveDialog = async (_w, o) => { const o2 = o || _w; shownFilter = (o2.filters || []).map((f) => f.name).join(','); return { canceled: false, filePath: path.join(out, path.basename(o2.defaultPath)) }; };
+      require('electron').shell.showItemInFolder = () => {};
+      const exportSlides = async (name) => { await menuItem('Share', name); return until(() => fs.readdirSync(out).find((f) => f.endsWith(name.startsWith('Power') ? '.pptx' : '.pdf') && fs.statSync(path.join(out, f)).size > 500 && f), 15000); };
+      const pptName = await exportSlides('PowerPoint');
+      check('PowerPoint opens the save window straight away', shownFilter.includes('PowerPoint'), shownFilter);
+      if (pptName) {
+        const zip = await JSZip.loadAsync(fs.readFileSync(path.join(out, pptName)));
+        const slides = Object.keys(zip.files).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n));
+        const s1 = await zip.file('ppt/slides/slide1.xml').async('string');
+        check('the PowerPoint has a slide for each screen', slides.length === 5, slides.length + ' slides');
+        check('slide title is the session name and subtitle is the task', s1.includes('>Month end close<') && s1.includes('>Sign in<'), (s1.match(/<a:t>[^<]*<\/a:t>/g) || []).join(' '));
+        const media = Object.keys(zip.files).filter((n) => /^ppt\/media\/.*\.png$/.test(n));
+        check('each slide holds a screenshot', media.length === 5);
+        pptWithout = (await zip.file(media[0]).async('nodebuffer')).length;
+        for (const n of Object.keys(zip.files)) if (n.endsWith('.xml') || n.endsWith('.rels')) { const t = await zip.file(n).async('string'); if (!t.startsWith('<?xml') || (t.match(/</g) || []).length !== (t.match(/>/g) || []).length) check('part is well-formed XML: ' + n, false); }
+      } else check('PowerPoint file was written', false, await q(`document.querySelector('.status')?.textContent ?? ''`));
+      const pdfName = await exportSlides('PDF guide');
+      if (pdfName) { const b = fs.readFileSync(path.join(out, pdfName)); check('the PDF has a page for each screen', b.subarray(0, 5).toString() === '%PDF-' && (b.toString('latin1').match(/\/Type \/Page /g) || []).length === 5, `${b.length} bytes`); }
+      else check('PDF file was written', false);
+      // the step texts follow Appearance: with them on, the screenshots differ
+      await q(`[...document.querySelectorAll('.sview .tools .btn')].find((b) => b.textContent.includes('Appearance')).click()`); await wait(250);
+      await q(`[...document.querySelectorAll('.pop .prow')].find((r) => r.textContent.includes('Step text')).querySelector('.switch').click()`); await wait(250);
+      await q(`document.body.click()`);
+      fs.rmSync(path.join(out, pptName || 'x'), { force: true });
+      const ppt2 = await exportSlides('PowerPoint');
+      if (ppt2) { const zip = await JSZip.loadAsync(fs.readFileSync(path.join(out, ppt2))); const m2 = Object.keys(zip.files).filter((n) => /^ppt\/media\/.*\.png$/.test(n)); const w = (await zip.file(m2[0]).async('nodebuffer')).length; check('the slides follow the Appearance step-text setting', w !== pptWithout, `${pptWithout} vs ${w} bytes`); }
+      await shot(sed, 'm-33-after-export');
+
+      // light and dark
+      const themeBtn = `document.querySelector('.topbar .btn.icon:last-child')`;
+      const was = await q(`document.documentElement.dataset.theme`);
+      await q(`${themeBtn}.click()`); await wait(400);
+      const now = await q(`document.documentElement.dataset.theme + '|' + getComputedStyle(document.querySelector('.sview .sside')).backgroundColor`);
+      check('the sun / moon button switches light and dark', was !== now.split('|')[0], `${was} -> ${now}`);
+      await shot(sed, 'm-34-dark-session');
+      const homeW = x.wins().home; if (homeW && !homeW.isDestroyed()) { await wait(200); await wait(700); const ht = await js(homeW, `document.documentElement.dataset.theme`); check('the other window follows the choice', ht === now.split('|')[0], ht); if (homeW.isVisible()) await shot(homeW, 'm-35-dark-home'); }
+
+      // the library: Select, Select all, Delete
+      for (let i = 1; i <= 4; i++) { const png = frames[i % frames.length]; fs.writeFileSync(path.join(x.settings.folder, `Lib pick ${i}.png`), png); }
+      await q(`document.querySelector('.topbar .btn.quiet').click()`); await wait(900);
+            await q(`(window.confirm = () => true, 1)`);
+      const nCards = await q(`document.querySelectorAll('.library .card').length`);
+      await q(`[...document.querySelectorAll('.libbar .btn')].find((b) => b.textContent.trim() === 'Select').click()`); await wait(200);
+      const tickShown = await q(`getComputedStyle(document.querySelector('.card .tick')).display`);
+      await q(`document.querySelectorAll('.library .card')[0].click()`); await q(`document.querySelectorAll('.library .card')[1].click()`); await wait(150);
+      const c2 = await q(`document.querySelector('.libcount').textContent`);
+      check('library Select shows ticks and counts the cards picked', tickShown === 'grid' && c2 === `2 of ${nCards} selected`, `${tickShown}; ${c2}`);
+      await shot(sed, 'm-36-library-select');
+      await q(`[...document.querySelectorAll('.libbar .btn')].find((b) => b.textContent.includes('Select all')).click()`); await wait(150);
+      const c3 = await q(`document.querySelector('.libcount').textContent`);
+      check('Select all picks every capture', c3 === `${nCards} of ${nCards} selected`, c3);
+      await q(`[...document.querySelectorAll('.libbar .btn')].find((b) => b.textContent.includes('Select none')).click()`); await wait(100);
+      await q(`document.querySelectorAll('.library .card')[0].click()`); await q(`document.querySelectorAll('.library .card')[1].click()`);
+      const names = await q(`[...document.querySelectorAll('.library .card.selecting[aria-selected="true"]')].map((c) => c.title)`);
+      await q(`[...document.querySelectorAll('.libbar .btn')].find((b) => b.textContent.startsWith('Delete')).click()`);
+      await until(() => !names.some((n) => fs.existsSync(path.join(x.settings.folder, n))), 8000);
+      await wait(600);
+      const left = await q(`document.querySelectorAll('.library .card').length`);
+      check('the picked captures are deleted together', names.length === 2 && names.every((n) => !fs.existsSync(path.join(x.settings.folder, n))) && left === nCards - 2, `${names.join(', ')}; ${nCards} -> ${left}`);
+      await q(`document.querySelector('.topbar .btn.icon:last-child').click()`);     // back to light
+    }
+
+    // ---- the video editor: split, cut, a transition on the cut, a zoom-n-pan, and the exported file
+    {
+      const { BrowserWindow } = require('electron');
+      // a 4 s test video: each second the left half and the right half change colour
+      const gen = new BrowserWindow({ show: false, webPreferences: { backgroundThrottling: false } });
+      await gen.loadURL('data:text/html;charset=utf-8,<body></body>');
+      const b64 = await gen.webContents.executeJavaScript(`(async () => {
+        const c = document.createElement('canvas'); c.width = 640; c.height = 360; const g = c.getContext('2d');
+        const L = ['#ff0000', '#00ff00', '#0000ff', '#ffff00'], R = ['#00ffff', '#ff00ff', '#ffffff', '#3c3c3c'];
+        const rec = new MediaRecorder(c.captureStream(30), { mimeType: 'video/webm;codecs=vp9', videoBitsPerSecond: 4000000 }); const chunks = [];
+        rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+        const t0 = performance.now(); rec.start(200);
+        await new Promise((res) => { const iv = setInterval(() => { const t = (performance.now() - t0) / 1000; if (t >= 4.05) { clearInterval(iv); res(); return; } const k = Math.min(3, Math.floor(t)); g.fillStyle = L[k]; g.fillRect(0, 0, 320, 360); g.fillStyle = R[k]; g.fillRect(320, 0, 320, 360); }, 20); });
+        const done = new Promise((r) => (rec.onstop = r)); rec.stop(); await done;
+        const buf = new Uint8Array(await new Blob(chunks).arrayBuffer()); let s = ''; for (let i = 0; i < buf.length; i += 32768) s += String.fromCharCode.apply(null, buf.subarray(i, i + 32768)); return btoa(s);
+      })()`);
+      gen.destroy();
+      const vfile = path.join(x.settings.folder, 'Edit test.webm');
+      fs.writeFileSync(vfile, Buffer.from(b64, 'base64'));
+      check('a test video was made', fs.statSync(vfile).size > 5000, fs.statSync(vfile).size + ' bytes');
+      // a pointer path and a copy without the pointer, as the recorder keeps them: the pointer sits at 25% across, half way down, all the time
+      { const rows = ['#fx hl=1 cl=1 hc=#FFD400 cc=#D62B2B ptr=1 dpi=1']; for (let i = 0; i <= 42; i++) rows.push((i / 10).toFixed(3) + ' 0.2500 0.5000 0');
+        fs.writeFileSync(vfile + '.cursor', rows.join(String.fromCharCode(10)));
+        fs.mkdirSync(path.join(x.settings.folder, '.xl-capture'), { recursive: true }); fs.copyFileSync(vfile, path.join(x.settings.folder, '.xl-capture', 'Edit test.clean.webm')); }
+      x.showEditor(vfile);
+      const ved = await until(() => { const e2 = x.wins().editor; return e2 && e2.isVisible() && e2; });
+      await until(() => js(ved, `document.querySelectorAll('.player .vclip').length === 1 && document.querySelector('.player .time').textContent.includes('/ 0:0') && !document.querySelector('.player .time').textContent.endsWith('0:00.0')`), 20000);
+      ved.focus(); await wait(800);
+      const qv = (code) => js(ved, code);
+      const totalNow = () => qv(`(() => { const m = /\\/ (\\d+):([\\d.]+)/.exec(document.querySelector('.player .time').textContent); return Number(m[1]) * 60 + Number(m[2]); })()`);
+      const total0 = await totalNow();
+      check('the video opens in the editor with one clip', total0 > 3.5 && total0 < 4.6, total0 + ' s');
+      await shot(ved, 'm-40-video-editor');
+      const clickAtSec = async (sec) => { const r = await qv(`(() => { const b = document.querySelector('.player .vtl').getBoundingClientRect(); return { l: b.left, w: b.width, y: b.top + 12 }; })()`); const tot = await totalNow(); await mouse(ved, 'mouseDown', r.l + (sec / tot) * r.w, r.y); await mouse(ved, 'mouseUp', r.l + (sec / tot) * r.w, r.y); await wait(250); };
+      const timeNow = () => qv(`(() => { const m = /^(\\d+):([\\d.]+)/.exec(document.querySelector('.player .time').textContent); return Number(m[1]) * 60 + Number(m[2]); })()`);
+      // the pointer: XL-Capture's own arrow and highlight, drawn from the path, that can be changed or taken away
+      check('a recording with a pointer path offers the cursor controls', await qv(`!document.querySelector('.player .vbar .btn[title^="Change the pointer"]').hidden`));
+      const px3 = (cx, cy) => qv(`(() => { const c = document.querySelector('.player .vcanvas'); const d = c.getContext('2d').getImageData(${cx}, ${cy}, 1, 1).data; return [d[0], d[1], d[2]]; })()`);
+      await clickAtSec(0.5); await wait(900);
+      const hlOn = await px3(145, 180), arrowOn = await px3(162, 188);
+      check('the highlight is drawn round the pointer (yellow over red)', hlOn[0] > 200 && hlOn[1] > 60 && hlOn[1] < 160 && hlOn[2] < 60, hlOn.join(','));
+      check('the pointer is drawn as a white arrow', arrowOn.every((v) => v > 215), arrowOn.join(','));
+      await qv(`document.querySelector('.player .vbar .btn[title^="Change the pointer"]').click()`); await wait(300);
+      const cp = await qv(`({ h: document.querySelector('.vside h4').textContent, rows: [...document.querySelectorAll('.vside .vrow label')].map((l) => l.textContent) })`);
+      check('the Cursor panel has the pointer, highlight and click rings', cp.h === 'Cursor' && ['Show pointer', 'Highlight cursor', 'Click rings'].every((r) => cp.rows.includes(r)), JSON.stringify(cp));
+      const flip = (label) => qv(`[...document.querySelectorAll('.vside .vrow')].find((r) => r.querySelector('label').textContent === ${JSON.stringify(label)}).querySelector('.switch').click()`);
+      await flip('Show pointer'); await wait(500);
+      const arrowOff = await px3(162, 188);
+      check('Show pointer off takes the arrow out of the picture', !arrowOff.every((v) => v > 215), arrowOff.join(','));
+      await flip('Highlight cursor'); await wait(500);
+      const hlOff = await px3(145, 180);
+      check('Highlight off takes the highlight out too', hlOff[0] > 200 && hlOff[1] < 40 && hlOff[2] < 40, hlOff.join(','));
+      await shot(ved, 'm-40b-cursor-panel');
+      await key(ved, 'Z', ['control']); await wait(500);
+      const hlBack = await px3(145, 180);
+      check('Undo brings the highlight back', hlBack[1] > 60, hlBack.join(','));
+      await qv(`document.querySelector('.vruler').click()`);
+      // take the second second (1 to 2 s) out with the I and O markers
+      await clickAtSec(1.0); await key(ved, 'I'); await clickAtSec(2.0); await key(ved, 'O');
+      await qv(`[...document.querySelectorAll('.player .btn')].find((b) => b.textContent.includes('Cut this part out')).click()`); await wait(400);
+      const clips1 = await qv(`document.querySelectorAll('.player .vclip').length`), total1 = await totalNow();
+      check('a part can be cut out: two clips, the video shorter', clips1 === 2 && Math.abs(total1 - (total0 - 1)) < 0.35, `${clips1} clips, ${total1} s`);
+      // a transition on the cut
+      await clickAtSec(total1 / 3);
+      await qv(`[...document.querySelectorAll('.player .vbar .btn')].find((b) => b.textContent.includes('Transition')).click()`); await wait(200);
+      await qv(`[...document.querySelectorAll('.menu .item')].find((b) => b.textContent === 'Fade').click()`); await wait(300);
+      const tr = await qv(`({ boxes: document.querySelectorAll('.player .vtrans').length, side: document.querySelector('.vside h4').textContent, w: document.querySelector('.player .vtrans').getBoundingClientRect().width, tl: document.querySelector('.player .vtl').getBoundingClientRect().width })`);
+      check('a transition goes on the cut, centred, 1 s long', tr.boxes === 1 && tr.side === 'Transition' && Math.abs(tr.w / tr.tl - 1 / total1) < 0.03, JSON.stringify(tr));
+      await shot(ved, 'm-41-video-transition');
+      // a zoom-n-pan that ends at the playhead, then pointed at the right of the screen on the replica
+      await clickAtSec(total1 - 0.5);
+      await qv(`[...document.querySelectorAll('.player .vbar .btn')].find((b) => b.textContent.includes('Zoom-n-Pan')).click()`); await wait(400);
+      const zi = await qv(`({ zooms: document.querySelectorAll('.player .vzoom').length, side: document.querySelector('.vside h4').textContent, box: !!document.querySelector('.zpbox'), label: document.querySelector('.vzoom b').textContent })`);
+      check('a zoom-n-pan is added with its replica panel', zi.zooms === 1 && zi.side === 'Zoom-n-Pan' && zi.box && zi.label === '200%', JSON.stringify(zi));
+      const zr = await qv(`(() => { const b = document.querySelector('.zpbox').getBoundingClientRect(); return { x: b.left, y: b.top, w: b.width, h: b.height }; })()`);
+      await mouse(ved, 'mouseDown', zr.x + zr.w * 0.9, zr.y + zr.h * 0.5); await mouse(ved, 'mouseUp', zr.x + zr.w * 0.9, zr.y + zr.h * 0.5); await wait(300);
+      const fr = await qv(`(() => { const f = document.querySelector('.zpframe'), b = document.querySelector('.zpbox'); const r = f.getBoundingClientRect(), br = b.getBoundingClientRect(); return { left: (r.left - br.left) / br.width, w: r.width / br.width }; })()`);
+      check('clicking the replica moves the zoom frame there', fr.left > 0.45 && Math.abs(fr.w - 0.5) < 0.03, JSON.stringify(fr));
+      // drag the frame's corner out to zoom less
+      await shot(ved, 'm-42-video-zoom');
+      // the preview shows the zoomed picture: near the end the left of the screen is the right-hand colour (grey), not yellow
+      await clickAtSec(total1 - 0.2); await wait(900);
+      const px2 = await qv(`(() => { const c = document.querySelector('.player .vcanvas'); const d = c.getContext('2d').getImageData(10, c.height / 2, 1, 1).data; return [d[0], d[1], d[2]]; })()`);
+      check('the preview shows the zoomed picture', px2[0] < 120 && px2[1] < 120 && px2[2] < 120, px2.join(','));
+      await clickAtSec(1.2); await wait(900);
+      const pv = await qv(`(() => { const c = document.querySelector('.player .vcanvas'); const d = c.getContext('2d').getImageData(10, c.height / 2, 1, 1).data; return [d[0], d[1], d[2]]; })()`);
+      check('the preview mixes the clips across the cut (green going to blue at 1.2 s)', pv[0] < 40 && pv[1] > 40 && pv[1] < 130 && pv[2] > 140, pv.join(','));
+      // export: the new file lasts as long as the edit and carries the transition and the zoom
+      const before = new Set(fs.readdirSync(x.settings.folder));
+      await qv(`[...document.querySelectorAll('.player .btn')].find((b) => b.textContent.includes('Export video')).click()`);
+      const outName = await until(() => fs.readdirSync(x.settings.folder).find((f) => /Edit test \(edited\)/.test(f) && !before.has(f)), 30000);
+      check('the edited video is exported as a new file', !!outName, outName || '');
+      if (outName) {
+        await wait(500);
+        const wv = new BrowserWindow({ show: false });
+        await wv.loadURL('data:text/html;charset=utf-8,<body></body>');
+        const bytes = fs.readFileSync(path.join(x.settings.folder, outName)).toString('base64');
+        const res = await wv.webContents.executeJavaScript(`(async () => {
+          const bin = atob('${bytes}'); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+          const v = document.createElement('video'); v.muted = true; v.src = URL.createObjectURL(new Blob([u], { type: 'video/webm' }));
+          await new Promise((r) => v.addEventListener('loadedmetadata', r, { once: true }));
+          if (!isFinite(v.duration)) { v.currentTime = 1e101; await new Promise((r) => v.addEventListener('timeupdate', r, { once: true })); }
+          const dur = v.duration; const out = { dur };
+          const at = async (t) => { v.currentTime = t; await new Promise((r) => v.addEventListener('seeked', r, { once: true })); await new Promise((r) => setTimeout(r, 60)); const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; const g = c.getContext('2d'); g.drawImage(v, 0, 0); const d = g.getImageData(8, c.height / 2, 1, 1).data; return [d[0], d[1], d[2]]; };
+          out.samples = []; for (let tt = 0.4; tt <= 1.7; tt += 0.1) out.samples.push(tt.toFixed(1) + ':' + (await at(tt)).join('/')); out.start = await at(0.2); out.pre = await at(0.8); out.mid = await at(1.2); out.end = await at(dur - 0.25);
+          return out;
+        })()`);
+        wv.destroy();
+        log.push('samples ' + res.samples.join(' '));
+        const near = (a, b, tol) => a.every((v, i) => Math.abs(v - b[i]) <= tol);
+        check('the exported video is as long as the edit', Math.abs(res.dur - total1) < 0.6, `${res.dur} vs ${total1}`);
+        check('the exported video starts on the first clip (red on the left)', near(res.start, [255, 0, 0], 60), res.start.join(','));
+        check('the fade starts before the cut, using footage trimmed off the first clip', res.pre[0] > 120 && res.pre[1] > 30 && res.pre[2] < 60, res.pre.join(','));
+        check('and carries on after it into the second clip (blue coming in over green)', res.mid[0] < 70 && res.mid[1] > 30 && res.mid[1] < 140 && res.mid[2] > 120, res.mid.join(','));
+        check('the exported video ends zoomed into the right half (grey on the left)', res.end.every((v) => v < 120), res.end.join(','));
+      }
+      // undo takes the last changes back
+      await key(ved, 'Z', ['control']); await wait(300);
     }
 
     // ---- a session: real mouse clicks, a scroll and typing in a window of our own, recorded through the global listener

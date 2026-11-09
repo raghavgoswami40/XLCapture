@@ -32,12 +32,20 @@ Screen Recording again.
 | Undo/redo, move and resize marks, Copy, Save, Save a copy | Yes |
 | Marks stay movable after saving (kept in a hidden `.xl-capture` folder) | Yes |
 | Recent captures along the bottom, Library grouped by day, Show in Finder, Move to Trash | Yes |
-| Video: play, choose a part with green/red markers, keep it or cut it out, frame to picture | Yes; saved as a new file, the original is kept. Making it takes as long as the new video lasts |
+| Video editor: split into clips, trim, cut a part out, keep only a part, frame to picture | Yes; saved as a new file, the original is kept. Making it takes as long as the new video lasts |
+| Video: transitions across a cut (fade, wipe, slide, zoom), centred on the cut, 1 s by default, drag the edge to change the length; the video trimmed off each clip is used | Yes, as in the Windows editor |
+| Video: Zoom-n-Pan animations that end at the playhead, with the easing choices (exponential in-out, linear, ease in or out, smooth, bounce, spring) and a replica of the screen to drag, resize or click where it zooms | Yes |
+| Cursor: XL-Capture draws the pointer, a highlight and click rings itself while recording (Cursor in the Video tab), keeps the pointer's path, and the editor can hide or resize the pointer and change or remove the highlight and rings | Yes. The recording is kept with a hidden pointer-free copy. If macOS will not leave its own pointer out of the picture, that pointer stays and only the highlight and rings can be changed |
 | Sessions: record your clicks, typing and scrolling in other apps; each click becomes a numbered step with a screenshot | Yes. ⌃⌥S starts and stops it. Saved as a `.clicktrail` file the Windows app and ClickTrail open too |
 | Session editor: screens and steps listed on the left, boxes and numbers you can drag on the screenshot, edit step text, add, delete, move, merge or split screens, Appearance (shapes, colours, step text), undo | Yes |
+| Tasks: name several screens as a task (Task menu), rename, ungroup; a heading for each task in the list | Yes |
+| Pick several screens or steps (Ctrl/Cmd or Shift + click) and delete them together; drag screens onto another task | Yes |
+| Library: Select, Select all and Delete several captures at once | Yes |
+| Share a session as a PowerPoint (a slide for each screen: the session name as the title, the task as the subtitle, then the screenshot as it looks under Appearance) or a PDF guide with the same pages | Yes |
+| Light and dark mode (the sun / moon button; follows macOS until a choice is made) | Yes |
 | Share a session: a copy only XL-Capture can open, a PNG for every screen, or a slide pack folder for the xlcapture-slides skill | Yes |
 | System sound in recordings | No (macOS needs a separate audio driver for that) |
-| Shapes and blur on videos, joining videos | Not yet |
+| Shapes and blur on videos, joining videos, the other tracks, effects and animated annotations of the Windows video editor | Not yet |
 | Following a procedure, replaying a session, crop or paste in the session editor, OCR blur-all-text, FTP/email sharing | Not yet (Windows only) |
 
 ## Sessions on a Mac

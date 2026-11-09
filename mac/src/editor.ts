@@ -5,6 +5,7 @@ import { icon } from './icons';
 import { box, clone, drawObj, dragHandle, handles, hit, isLine, measureText, FONT, type Kind, type Obj } from './draw';
 import { player } from './video';
 import { sessionView } from './session';
+import { themeButton } from './theme';
 
 type ToolId = 'select' | Kind | 'crop';
 interface Snap { base: HTMLCanvasElement; objs: Obj[] }
@@ -53,7 +54,7 @@ export default async function editor() {
   const saveBtn = el('button', { cls: 'btn primary', title: `Save (${mod}S)` }, icon('save', 16), 'Save');
   const saveAsBtn = el('button', { cls: 'btn icon quiet', title: `Save a copy as... (${s.mac ? '⇧⌘S' : 'Ctrl+Shift+S'})` }, icon('open', 16));
   const revealBtn = el('button', { cls: 'btn icon quiet', title: s.mac ? 'Show in Finder' : 'Show in folder' }, icon('folder', 16));
-  const topbar = el('div', { cls: 'topbar' }, libBtn, el('span', { cls: 'sep' }), tools, el('span', { cls: 'sep' }), undoBtn, redoBtn, el('span', { cls: 'grow' }), newBtn, revealBtn, saveAsBtn, copyBtn, saveBtn);
+  const topbar = el('div', { cls: 'topbar' }, libBtn, el('span', { cls: 'sep' }), tools, el('span', { cls: 'sep' }), undoBtn, redoBtn, el('span', { cls: 'grow' }), newBtn, revealBtn, saveAsBtn, copyBtn, saveBtn, themeButton());
   const props = el('div', { cls: 'props' });
   const stage = el('div', { cls: 'stage' });
   const tray = el('div', { cls: 'tray', ariaLabel: 'Recent captures' } as Partial<HTMLDivElement>);
@@ -146,11 +147,61 @@ export default async function editor() {
     syncChrome();
   }
 
-  async function showLibrary() {
+  // ---- the library. Select picks several captures to delete together: a tick on each card, Shift+click for a run, Select all.
+  let selecting = false;
+  const chosen = new Set<string>();
+  let libCards = new Map<string, HTMLElement>(), libOrder: string[] = [], libAnchor = '', libBar: { sync: () => void } | null = null;
+  function libSync() {
+    for (const [p, c] of libCards) { c.setAttribute('aria-selected', String(chosen.has(p))); c.classList.toggle('selecting', selecting); }
+    libBar?.sync();
+  }
+  function libPick(path: string, shift: boolean, toggle: boolean) {
+    selecting = true;
+    if (shift && libAnchor && libOrder.includes(libAnchor)) {
+      const a = libOrder.indexOf(libAnchor), b = libOrder.indexOf(path);
+      for (const p of libOrder.slice(Math.min(a, b), Math.max(a, b) + 1)) chosen.add(p);
+    } else if (chosen.has(path) && (toggle || selecting)) chosen.delete(path); else chosen.add(path);
+    libAnchor = path; libSync();
+  }
+  const deleteChosen = () => trashPaths([...chosen]);
+  async function trashPaths(paths: string[]) {
+    if (!paths.length) return;
+    const names = paths.map(baseName);
+    if (!confirm(paths.length === 1 ? `Move ${names[0]} to the Trash?` : `Move these ${paths.length} captures to the Trash?\n\n${names.slice(0, 6).join('\n')}${names.length > 6 ? `\n... and ${names.length - 6} more` : ''}`)) return;
+    const n = await xl.trashMany(paths);
+    for (const p of paths) pics.delete(p);
+    for (const p of paths) chosen.delete(p);
+    if (!chosen.size) selecting = false;
+    say(`Moved ${n} ${n === 1 ? 'capture' : 'captures'} to the Trash.`);
+    await showLibrary(true);
+  }
+
+  async function showLibrary(keepPicks = false) {
     leaveVideo();
     view = 'library'; current = null;
     await reload();
+    if (!keepPicks) { selecting = false; chosen.clear(); libAnchor = ''; }
+    else for (const p of [...chosen]) if (!items.some((i) => i.path === p)) chosen.delete(p);
     const lib = el('div', { cls: 'library' });
+    libCards = new Map(); libOrder = items.map((i) => i.path);
+    const count = el('span', { cls: 'libcount' });
+    const selBtn = el('button', { cls: 'btn', title: 'Pick several captures to delete them together' }, icon('tick', 16), 'Select');
+    const allBtn = el('button', { cls: 'btn', title: `Pick every capture (${mod}A)` }, 'Select all');
+    const delBtn = el('button', { cls: 'btn danger', title: 'Move the picked captures to the Trash' }, icon('trash', 16), 'Delete');
+    const bar = el('div', { cls: 'libbar' }, count, el('span', { cls: 'grow' }), delBtn, allBtn, selBtn);
+    libBar = {
+      sync() {
+        selBtn.classList.toggle('on', selecting); selBtn.replaceChildren(icon(selecting ? 'close' : 'tick', 16), selecting ? 'Done' : 'Select');
+        allBtn.hidden = delBtn.hidden = !selecting; allBtn.disabled = !items.length;
+        allBtn.textContent = chosen.size >= items.length && items.length ? 'Select none' : 'Select all';
+        delBtn.disabled = !chosen.size; delBtn.replaceChildren(icon('trash', 16), chosen.size ? `Delete ${chosen.size}` : 'Delete');
+        count.textContent = selecting ? `${chosen.size} of ${items.length} selected` : items.length ? `${items.length} ${items.length === 1 ? 'capture' : 'captures'}` : '';
+      },
+    };
+    selBtn.onclick = () => { selecting = !selecting; if (!selecting) chosen.clear(); libSync(); };
+    allBtn.onclick = () => { if (chosen.size >= items.length) chosen.clear(); else for (const i of items) chosen.add(i.path); libSync(); };
+    delBtn.onclick = deleteChosen;
+    lib.append(bar);
     if (!items.length) lib.append(el('div', { cls: 'empty', css: 'margin:80px auto' }, el('h2', {}, 'No captures yet'), el('p', {}, `Captures are saved in ${s.folder}.`)));
     const day = (t: number) => {
       const d = new Date(t), today = new Date(); today.setHours(0, 0, 0, 0);
@@ -163,19 +214,33 @@ export default async function editor() {
       if (d !== lastDay) { lastDay = d; grid = el('div', { cls: 'grid' }); lib.append(el('h3', {}, d), grid); }
       const trash = el('button', { cls: 'btn icon quiet', title: 'Move to the Trash' }, icon('trash', 15));
       const show = el('button', { cls: 'btn icon quiet', title: s.mac ? 'Show in Finder' : 'Show in folder' }, icon('folder', 15));
-      const card = el('div', { cls: 'card', tabIndex: 0, title: it.name } as Partial<HTMLDivElement>, el('div', { cls: 'pic' }, preview(it)), el('div', { cls: 'meta' }, el('span', { cls: 'name' }, it.name), show, trash));
-      card.onclick = () => open(it.path);
-      card.onkeydown = (e) => { if (e.key === 'Enter') open(it.path); };
+      const tick = el('span', { cls: 'tick', ariaHidden: 'true' } as Partial<HTMLSpanElement>, icon('tick', 14));
+      const card = el('div', { cls: 'card', tabIndex: 0, title: it.name } as Partial<HTMLDivElement>, el('div', { cls: 'pic' }, preview(it), tick), el('div', { cls: 'meta' }, el('span', { cls: 'name' }, it.name), show, trash));
+      card.onclick = (e) => { if (selecting || e.metaKey || e.ctrlKey || e.shiftKey) libPick(it.path, e.shiftKey, e.metaKey || e.ctrlKey); else open(it.path); };
+      card.onkeydown = (e) => { if (e.key === 'Enter') { if (selecting) libPick(it.path, false, false); else open(it.path); } else if (e.key === ' ' && selecting) { e.preventDefault(); libPick(it.path, false, false); } };
+      card.oncontextmenu = (e) => {
+        e.preventDefault();
+        const m = el('div', { cls: 'menu', role: 'menu' });
+        const add = (label: string, run: () => void, danger = false) => { const b = el('button', { cls: `item${danger ? ' danger' : ''}`, role: 'menuitem' } as Partial<HTMLButtonElement>, label); b.onclick = () => { m.remove(); run(); }; m.append(b); };
+        add('Open', () => open(it.path));
+        add(chosen.has(it.path) ? 'Take out of the selection' : 'Select several...', () => libPick(it.path, false, true));
+        if (chosen.size > 1 && chosen.has(it.path)) add(`Delete ${chosen.size} captures`, deleteChosen, true); else add('Move to the Trash', () => { void trashPaths([it.path]); }, true);
+        document.body.append(m);
+        m.style.left = `${Math.min(e.clientX, window.innerWidth - m.offsetWidth - 8)}px`; m.style.top = `${Math.min(e.clientY, window.innerHeight - m.offsetHeight - 8)}px`;
+        const off = (ev: Event) => { if (!m.contains(ev.target as Node)) { m.remove(); document.removeEventListener('pointerdown', off, true); } };
+        setTimeout(() => document.addEventListener('pointerdown', off, true), 0);
+      };
       show.onclick = (e) => { e.stopPropagation(); xl.reveal(it.path); };
       trash.onclick = async (e) => {
         e.stopPropagation();
-        if (!confirm(`Move ${it.name} to the Trash?`)) return;
-        if (await xl.trash(it.path)) { pics.delete(it.path); showLibrary(); }
+        await trashPaths([it.path]);
       };
+      libCards.set(it.path, card);
       grid!.append(card);
     }
     stage.replaceChildren(lib);
     stage.style.display = 'block';
+    libSync();
     syncChrome();
   }
 
@@ -462,9 +527,9 @@ export default async function editor() {
     } else if (view === 'session') {
       kids.push(el('span', { cls: 'lbl' }, 'Click a step to see it on its screen. Double-click a step to change its text. Drag a box, number or text on the screenshot to move it.'));
     } else if (view === 'video') {
-      kids.push(el('span', { cls: 'lbl' }, 'Space plays. Drag the green and red markers (or press I and O at the playhead) to choose a part, then keep it or cut it out.'));
+      kids.push(el('span', { cls: 'lbl' }, 'Space plays. S splits at the playhead. Drag a clip\'s ends to trim it, put a Transition on a cut, or add a Zoom-n-Pan that ends at the playhead. The green and red markers (I and O) choose a part to keep or cut out.'));
     } else if (view === 'library') {
-      kids.push(el('span', { cls: 'lbl' }, `Every capture in ${s.folder}. Click one to open it.`));
+      kids.push(el('span', { cls: 'lbl' }, `Every capture in ${s.folder}. Click one to open it; Select picks several to delete.`));
     } else kids.push(el('span', { cls: 'lbl' }, 'Pick a capture below, or make a new one.'));
     props.replaceChildren(...kids);
   }
@@ -538,6 +603,9 @@ export default async function editor() {
   document.addEventListener('copy', (e) => { if (view === 'image' && pic && !editingText && !(document.activeElement instanceof HTMLInputElement)) { e.preventDefault(); copy(); } });
 
   window.addEventListener('keydown', (e) => {
+    if (view === 'library' && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a' && !(e.target instanceof HTMLInputElement)) { e.preventDefault(); selecting = true; for (const i of items) chosen.add(i.path); libSync(); return; }
+    if (view === 'library' && e.key === 'Delete' && chosen.size) { e.preventDefault(); void deleteChosen(); return; }
+    if (view === 'library' && e.key === 'Escape' && selecting) { selecting = false; chosen.clear(); libSync(); return; }
     if (editingText || (e.target as HTMLElement).tagName === 'INPUT' || (e.target as HTMLElement).tagName === 'SELECT') return;
     const cmd = e.metaKey || e.ctrlKey;
     if (view !== 'image' || !pic) {
@@ -570,7 +638,7 @@ export default async function editor() {
   window.addEventListener('beforeunload', (e) => { finishText(); if ([...pics.values()].some((p) => p.dirty) || sv?.dirty) { e.preventDefault(); e.returnValue = ''; } });
 
   xl.onOpen(async (paths) => { await reload(); for (const p of paths) await open(p); });
-  xl.onLibraryChanged(() => { if (view === 'library') showLibrary(); else reload(); });
+  xl.onLibraryChanged(() => { if (view === 'library') showLibrary(true); else reload(); });
 
   await reload();
   showEmpty();

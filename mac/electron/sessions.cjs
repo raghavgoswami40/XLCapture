@@ -405,8 +405,9 @@ module.exports = function sessions(ctx) {
     const o = open.get(key); if (!o) throw new Error('This session is no longer open.');
     const by = new Map(o.doc.steps.map((s) => [s.rec.id, s]));
     const steps = wire.steps.map((w) => {
-      const { _f, _a, _c, ...rec } = w, old = by.get(rec.id);
-      return { rec, frame: old?.frame ?? null, afterFrame: old?.afterFrame ?? null, customFrame: old?.customFrame ?? null };
+      const { _f, _a, _c, _src, ...rec } = w, old = by.get(rec.id), src = _src ?? {};
+      const from = (kind, id) => { const o = (id && by.get(id)) || old; return o ? o[kind] ?? null : null; };
+      return { rec, frame: src.f ? from('frame', src.f) ?? old?.frame ?? null : old?.frame ?? null, afterFrame: src.a ? from('afterFrame', src.a) ?? old?.afterFrame ?? null : old?.afterFrame ?? null, customFrame: src.c ? from('customFrame', src.c) ?? old?.customFrame ?? null : old?.customFrame ?? null };
     });
     return { o, doc: { ...o.doc, id: wire.id, name: wire.name, startedAt: wire.startedAt, style: wire.style, procedure: wire.procedure ?? o.doc.procedure, steps } };
   };

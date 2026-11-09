@@ -2,6 +2,8 @@
 // app's session editor: the steps on the left, the screenshot on the right, Share for pictures and slide packs.
 import { el, xl, type SessionDoc, type SessionStyle, type Step } from './api';
 import { icon } from './icons';
+import { form } from './dialog';
+import { MAX_PICTURE_PX, pdfOfSlides, pptxBytes, type Slide } from './export';
 
 type Rect = { x: number; y: number; w: number; h: number };
 type Hit = { step: Step; part: 'box' | 'badge' | 'text' | 'tl' | 'tr' | 'bl' | 'br' };
@@ -33,7 +35,7 @@ const groupsOf = (doc: SessionDoc) => {
 const renumber = (doc: SessionDoc) => doc.steps.forEach((s, i) => { s.seq = i + 1; if (i === 0) s.breakBefore = true; });
 
 // ---- which picture a screen shows
-const frameUrl = (key: string, s: Step, kind: 'f' | 'a' | 'c') => `media://sess/${key}/${s.id}/${kind}`;
+const frameUrl = (key: string, s: Step, kind: 'f' | 'a' | 'c') => `media://sess/${key}/${s._src?.[kind] ?? s.id}/${kind}`;
 function pictureOf(key: string, g: Step[]): string | null {
   const f = g[0];
   if (f._c) return frameUrl(key, f, 'c');
@@ -139,7 +141,7 @@ export function drawMarks(ctx: CanvasRenderingContext2D, st: SessionStyle, g: St
   }
 }
 
-const loadImage = (url: string) => new Promise<HTMLImageElement>((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('picture')); i.src = url; });
+const loadImage = (url: string) => new Promise<HTMLImageElement>((res, rej) => { const i = new Image(); i.crossOrigin = 'anonymous'; i.onload = () => res(i); i.onerror = () => rej(new Error('picture')); i.src = url; });
 const toPng = (c: HTMLCanvasElement) => new Promise<Uint8Array>((res, rej) => c.toBlob(async (b) => (b ? res(new Uint8Array(await b.arrayBuffer())) : rej(new Error('png'))), 'image/png'));
 
 // ---- the editor
@@ -147,6 +149,11 @@ const toPng = (c: HTMLCanvasElement) => new Promise<Uint8Array>((res, rej) => c.
 export function sessionView(key: string, path: string, shared: boolean, source: SessionDoc, hooks: Hooks) {
   let doc: SessionDoc = JSON.parse(JSON.stringify(source));
   let screen = 0, sel: Step | null = null, zoomK = 1, dirty = false, savedPath = path, editing: HTMLInputElement | null = null;
+  // the list on the left: a heading where a task starts, a row for each screen, a row for each step. Several rows can be picked (Ctrl/Cmd or Shift + click).
+  type Row = { kind: 'head' | 'screen' | 'step'; key: string; group: number; task: string; screens: number; steps: number; step?: Step; el?: HTMLElement };
+  let rows: Row[] = [];
+  let picked = new Set<string>(), anchorKey = '';
+  let dragScreens: number[] = [], drop: { before: number; task: string; row: Row; below: boolean } | null = null;
   const undo: string[] = [], redo: string[] = [];
   const images = new Map<string, HTMLImageElement>();
 
@@ -155,9 +162,11 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
   name.value = doc.name;
   const meta = el('div', { cls: 'meta' });
   const list = el('div', { cls: 'steps', role: 'listbox', ariaLabel: 'Steps', tabIndex: 0 } as Partial<HTMLDivElement>);
+  list.setAttribute('aria-multiselectable', 'true');
   const stepMenuBtn = menuButton('Step', 'Edit, add, delete or move the selected step');
+  const taskMenuBtn = menuButton('Task', 'Group screens into tasks: a task is a name for several screenshots');
   const head = el('div', { cls: 'shead' }, el('label', {}, 'Session name'), name, meta);
-  const side = el('div', { cls: 'sside' }, head, list, el('div', { cls: 'sactions' }, stepMenuBtn));
+  const side = el('div', { cls: 'sside' }, head, list, el('div', { cls: 'sactions' }, stepMenuBtn, taskMenuBtn));
 
   const prev = el('button', { cls: 'btn icon', title: 'Previous screen' }, icon('chevronLeft', 16));
   const next = el('button', { cls: 'btn icon', title: 'Next screen' }, icon('chevron', 16));
@@ -185,7 +194,7 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
     return b;
   }
   // a small menu under a button
-  function popup(anchor: HTMLElement, items: (null | { label: string; run: () => void; disabled?: boolean; danger?: boolean; hint?: string })[]) {
+  function popup(anchor: Pick<HTMLElement, 'getBoundingClientRect'>, items: (null | { label: string; run: () => void; disabled?: boolean; danger?: boolean; hint?: string })[]) {
     document.querySelectorAll('.menu').forEach((m) => m.remove());
     const m = el('div', { cls: 'menu', role: 'menu' });
     for (const it of items) {
@@ -217,37 +226,166 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
 
   // ---- the steps on the left
   const groups = () => groupsOf(doc);
+  const taskOf = (gi: number) => (groups()[gi]?.[0].task ?? '').trim();
+  const keyOfGroup = (g: Step[]) => `g:${g[0].id}`;
+  const focusKey = () => { const g = groups()[screen]; return sel ? `s:${sel.id}` : g ? keyOfGroup(g) : ''; };
   function rebuild(keep = screen) {
     const g = groups();
     screen = Math.max(0, Math.min(g.length - 1, keep));
     renumber(doc);
     const tasks = new Set(doc.steps.map((s) => s.task).filter(Boolean)).size;
     meta.textContent = `${tasks ? `${tasks} ${tasks === 1 ? 'task' : 'tasks'}, ` : ''}${doc.steps.length} ${doc.steps.length === 1 ? 'step' : 'steps'} on ${g.length} ${g.length === 1 ? 'screen' : 'screens'}  ·  recorded ${new Date(doc.startedAt).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}`;
-    const rows: HTMLElement[] = [];
+    rows = [];
     g.forEach((grp, gi) => {
-      const h = el('div', { cls: 'row screenrow', tabIndex: -1 } as Partial<HTMLDivElement>, el('b', {}, `Screen ${gi + 1}`), el('span', { cls: 'sub' }, `${grp.length} ${grp.length === 1 ? 'step' : 'steps'}`));
-      h.setAttribute('aria-selected', String(gi === screen && !sel)); h.onclick = () => { sel = null; show(gi); };
-      rows.push(h);
-      for (const s of grp) {
-        const r = el('div', { cls: 'row steprow', tabIndex: -1 } as Partial<HTMLDivElement>, el('span', { cls: 'num' }, String(s.seq)), el('span', { cls: 'txt' }, plain(s)));
-        r.dataset.id = s.id; r.setAttribute('aria-selected', String(sel === s));
-        r.onclick = () => { sel = s; show(gi); };
-        r.ondblclick = () => editText(s, r);
-        rows.push(r);
+      const tk = taskOf(gi);
+      if (tk && (gi === 0 || taskOf(gi - 1) !== tk)) {                         // a heading where a task starts: how many screens and steps it has
+        let n = 1, st = grp.length; while (gi + n < g.length && taskOf(gi + n) === tk) { st += g[gi + n].length; n++; }
+        rows.push({ kind: 'head', key: `h:${grp[0].id}`, group: gi, task: tk, screens: n, steps: st });
       }
+      rows.push({ kind: 'screen', key: keyOfGroup(grp), group: gi, task: tk, screens: 1, steps: grp.length });
+      for (const s of grp) rows.push({ kind: 'step', key: `s:${s.id}`, group: gi, task: tk, screens: 1, steps: 1, step: s });
     });
-    list.replaceChildren(...rows);
-    show(screen);
+    const keys = new Set(rows.map((r) => r.key));
+    picked = new Set([...picked].filter((k) => keys.has(k)));
+    list.replaceChildren(...rows.map(rowElement));
+    show(screen, picked.size > 1);
   }
-  function show(gi: number) {
+  function rowElement(r: Row) {
+    let e: HTMLElement;
+    if (r.kind === 'head') {
+      e = el('div', { cls: 'row taskrow', tabIndex: -1, draggable: true, title: 'A task. Double-click to rename it; drag it to move all its screens' } as Partial<HTMLDivElement>, el('b', {}, r.task), el('span', { cls: 'sub' }, `${r.screens} ${r.screens === 1 ? 'screen' : 'screens'}  ·  ${r.steps} ${r.steps === 1 ? 'step' : 'steps'}`));
+      e.ondblclick = () => { choose(r, false, false); renameTask(); };
+    } else if (r.kind === 'screen') {
+      const first = groups()[r.group][0];
+      e = el('div', { cls: 'row screenrow', tabIndex: -1, draggable: true, title: 'Drag onto another task to move this screen there' } as Partial<HTMLDivElement>, el('b', {}, `Screen ${r.group + 1}`), first.title ? el('span', { cls: 'ttl' }, first.title) : null, el('span', { cls: 'sub' }, `${r.steps} ${r.steps === 1 ? 'step' : 'steps'}`));
+    } else {
+      const s = r.step!;
+      e = el('div', { cls: 'row steprow', tabIndex: -1 } as Partial<HTMLDivElement>, el('span', { cls: 'num' }, String(s.seq)), el('span', { cls: 'txt' }, plain(s)));
+      e.dataset.id = s.id;
+      e.ondblclick = () => editText(s, e);
+    }
+    e.dataset.key = r.key; r.el = e;
+    e.onclick = (ev) => choose(r, ev.shiftKey, ev.metaKey || ev.ctrlKey);
+    e.oncontextmenu = (ev) => { ev.preventDefault(); if (!picked.has(r.key)) choose(r, false, false); rowMenu(ev.clientX, ev.clientY); };
+    if (r.kind !== 'step') {
+      e.ondragstart = (ev) => dragStart(r, ev);
+      e.ondragend = () => { dragScreens = []; clearDrop(); };
+    }
+    return e;
+  }
+  // click: one row; Ctrl/Cmd adds or takes away a row; Shift picks everything from the last row clicked
+  function choose(r: Row, shift: boolean, toggle: boolean) {
+    endEdit(true);
+    if (shift && anchorKey && rows.some((x) => x.key === anchorKey)) {
+      const a = rows.findIndex((x) => x.key === anchorKey), b = rows.findIndex((x) => x.key === r.key);
+      picked = new Set(rows.slice(Math.min(a, b), Math.max(a, b) + 1).map((x) => x.key));
+    } else if (toggle) {
+      if (picked.has(r.key)) picked.delete(r.key); else picked.add(r.key);
+      anchorKey = r.key;
+    } else { picked = new Set([r.key]); anchorKey = r.key; }
+    sel = r.kind === 'step' ? r.step! : null;
+    show(r.group, picked.size > 1 || toggle || shift);
+  }
+  function show(gi: number, keepPicked = false) {
     screen = gi;
-    list.querySelectorAll('.row').forEach((r) => {
-      const e = r as HTMLElement;
-      e.setAttribute('aria-selected', String(e.dataset.id ? sel?.id === e.dataset.id : e.classList.contains('screenrow') && e.querySelector('b')?.textContent === `Screen ${gi + 1}` && !sel));
-    });
-    list.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+    if (!keepPicked) { picked = new Set([focusKey()]); anchorKey = focusKey(); }
+    for (const r of rows) r.el?.setAttribute('aria-selected', String(picked.has(r.key)));
+    list.querySelector<HTMLElement>('.row[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
     draw(); syncTools();
   }
+
+  // ---- several screens at once: deleting them, and dragging them onto another task
+  const pickedRows = () => rows.filter((r) => picked.has(r.key));
+  /** the screens the picked rows cover: screen rows, and every screen of a picked task heading */
+  function pickedScreens() {
+    const gs = new Set<number>();
+    for (const r of pickedRows()) { if (r.kind === 'head') for (let g = r.group; g < r.group + r.screens; g++) gs.add(g); else if (r.kind === 'screen') gs.add(r.group); }
+    return [...gs].sort((x, y) => x - y);
+  }
+  /** take a step out; the first step of a screen holds that screen's settings and picture, so they go to the next step on the same screen */
+  function removeStep(s: Step) {
+    const i = doc.steps.indexOf(s); if (i < 0) return;
+    const next = doc.steps[i + 1];
+    if (s.breakBefore && next && !next.breakBefore) {
+      next.breakBefore = true;
+      next._src = { ...(next._src ?? {}) };
+      if (!next._f && s._f) { next._f = true; next._src.f = s._src?.f ?? s.id; }
+      if (!next._a && s._a) { next._a = true; next._src.a = s._src?.a ?? s.id; }
+      if (s._c) { next._c = true; next._src.c = s._src?.c ?? s.id; }
+      next.frameFrom = s.frameFrom; next.crop = s.crop ? { ...s.crop } : s.crop;
+      if (!next.task && s.task) next.task = s.task;
+    }
+    doc.steps.splice(i, 1);
+  }
+  function deleteSelection() {
+    const pr = pickedRows(); if (!pr.length) return;
+    if (pr.length === 1 && pr[0].kind === 'step') { deleteStep(); return; }
+    if (pr.length === 1 && pr[0].kind === 'head') { hooks.say("To delete a task's screens, select them (click the first, Shift+click the last), then press Delete."); return; }
+    const gs = pickedScreens(), g = groups(), inGs = new Set(gs);
+    const lone = pr.filter((r) => r.kind === 'step' && !inGs.has(r.group)).map((r) => r.step!);
+    const n = gs.reduce((t, x) => t + g[x].length, 0) + lone.length;
+    if (!gs.length && !lone.length) return;
+    push();
+    const first = gs.length ? gs[0] : g.findIndex((x) => x.includes(lone[0]));
+    for (const x of gs) for (const st of g[x]) doc.steps.splice(doc.steps.indexOf(st), 1);
+    for (const st of lone) removeStep(st);
+    sel = null; picked = new Set();
+    rebuild(Math.min(first, Math.max(0, groups().length - 1)));
+    hooks.say(`Deleted ${gs.length ? `${gs.length} ${gs.length === 1 ? 'screenshot' : 'screenshots'} with ` : ''}${n} ${n === 1 ? 'step' : 'steps'}. Undo brings them back.`);
+  }
+  /** put the screens (by number) before screen `before` (groups().length: at the end), in the task `task` */
+  function moveScreens(moving: number[], before: number, task: string) {
+    const g = groups(); moving = [...new Set(moving)].filter((x) => x >= 0 && x < g.length).sort((x, y) => x - y); if (!moving.length) return;
+    const keep = g.map((_, i) => i).filter((i) => !moving.includes(i)), pos = keep.filter((i) => i < before).length;
+    const order = keep.map((i) => g[i]); order.splice(pos, 0, ...moving.map((i) => g[i]));
+    const same = order.every((x, i) => x === g[i]) && moving.every((i) => g[i].every((x) => (x.task ?? '') === task)); if (same) return;
+    push();
+    for (const i of moving) { for (const x of g[i]) { if (task) x.task = task; else delete x.task; } g[i][0].breakBefore = true; }
+    doc.steps = order.flat(); sel = null;
+    picked = new Set(moving.map((i) => keyOfGroup(g[i])));
+    rebuild(pos); anchorKey = keyOfGroup(groups()[pos]);
+    const what = moving.length === 1 ? `screen ${pos + 1}` : `${moving.length} screens`;
+    hooks.say(task ? `Moved ${what} into the task “${task}”.` : `Moved ${what}. ${moving.length === 1 ? 'It is' : 'They are'} not in a task.`);
+  }
+  function dragStart(r: Row, ev: DragEvent) {
+    // a row that is one of several picked rows takes the others with it
+    const inSel = picked.has(r.key) && picked.size > 1;
+    dragScreens = inSel ? pickedScreens() : r.kind === 'head' ? Array.from({ length: r.screens }, (_, i) => r.group + i) : [r.group];
+    if (!dragScreens.length) dragScreens = [r.group];
+    ev.dataTransfer!.effectAllowed = 'move'; ev.dataTransfer!.setData('text/plain', `${dragScreens.length} screens`);
+    if (!inSel) { picked = new Set([r.key]); for (const x of rows) x.el?.setAttribute('aria-selected', String(picked.has(x.key))); }
+  }
+  /** where screens dropped at a point go: on a task's heading, to the start of that task; on the top half of a screen, before it in its task;
+      on its lower half or one of its steps, after it in its task; below the list, at the end */
+  function dropTarget(clientY: number, target: EventTarget | null) {
+    const g = groups(), rowEl = (target as HTMLElement | null)?.closest?.('.row') as HTMLElement | null;
+    const r = rowEl ? rows.find((x) => x.el === rowEl) : undefined;
+    const last = rows[rows.length - 1];
+    if (!r) return { before: g.length, task: taskOf(g.length - 1), row: last, below: true };
+    if (r.kind === 'head') return { before: r.group, task: r.task, row: r, below: false };
+    const rc = rowEl!.getBoundingClientRect();
+    if (r.kind === 'screen' && clientY < rc.top + rc.height / 2) return { before: r.group, task: taskOf(r.group), row: r, below: false };
+    let line = r; for (const x of rows) if (x.group === r.group && x.kind !== 'head') line = x;           // the last row of this screen
+    return { before: r.group + 1, task: taskOf(r.group), row: line, below: true };
+  }
+  function clearDrop() { list.querySelectorAll('.dropabove,.dropbelow').forEach((e) => e.classList.remove('dropabove', 'dropbelow')); drop = null; }
+  list.ondragover = (ev) => {
+    if (!dragScreens.length) return;
+    ev.preventDefault(); ev.dataTransfer!.dropEffect = 'move';
+    const lr = list.getBoundingClientRect();
+    if (ev.clientY < lr.top + 24) list.scrollTop -= 12; else if (ev.clientY > lr.bottom - 24) list.scrollTop += 12;
+    const d = dropTarget(ev.clientY, ev.target);
+    if (drop && drop.row === d.row && drop.below === d.below) return;
+    clearDrop(); drop = d; d.row.el?.classList.add(d.below ? 'dropbelow' : 'dropabove');
+  };
+  list.ondragleave = (ev) => { if (!list.contains(ev.relatedTarget as Node | null)) clearDrop(); };
+  list.ondrop = (ev) => {
+    if (!dragScreens.length) return;
+    ev.preventDefault();
+    const d = dropTarget(ev.clientY, ev.target), moving = dragScreens; dragScreens = []; clearDrop();
+    moveScreens(moving, d.before, d.task);
+  };
+
   function editText(s: Step, row: HTMLElement) {
     endEdit(true);
     const txt = row.querySelector('.txt') as HTMLElement;
@@ -343,8 +481,8 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
     if (!cur || e.button !== 0) return;
     endEdit(true);
     const p = pt(e), h = hitAt(p);
-    if (!h) { if (sel) { sel = null; rebuild(screen); } return; }
-    if (sel !== h.step) { sel = h.step; list.querySelectorAll('.row').forEach((r) => r.setAttribute('aria-selected', String((r as HTMLElement).dataset.id === sel!.id))); paint(); syncTools(); }
+    if (!h) { if (sel) { sel = null; picked = new Set(); rebuild(screen); } return; }
+    if (sel !== h.step) { sel = h.step; picked = new Set([`s:${h.step.id}`]); anchorKey = `s:${h.step.id}`; for (const r of rows) r.el?.setAttribute('aria-selected', String(picked.has(r.key))); paint(); syncTools(); }
     const tr = doc.style.showText ? textRect(doc.style, h.step, cur.width, cur.view) : null;
     drag = { hit: h, x: p.x, y: p.y, orig: { box: { ...h.step.box }, badge: h.step.badgePos ? { ...h.step.badgePos } : null, text: tr ? { x: tr.x, y: tr.y } : { x: 0, y: 0 }, moved: false } };
     canvas.setPointerCapture(e.pointerId);
@@ -374,16 +512,13 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
   const stepIndex = () => (sel ? doc.steps.indexOf(sel) : -1);
   function deleteStep() {
     if (!sel) return;
-    push(); const i = doc.steps.indexOf(sel), s = sel;
-    const next = doc.steps[i + 1];
-    if (s.breakBefore && next && !next.breakBefore) next.breakBefore = true;          // the screen's first step goes: the next one starts the screen
-    doc.steps.splice(i, 1); sel = null; rebuild(screen);
+    push(); const s = sel; removeStep(s); sel = null; picked = new Set(); rebuild(screen);
   }
   function addStep() {
     const g = groups()[screen]; if (!g) return;
     push();
     const after = sel && g.includes(sel) ? sel : g[g.length - 1], i = doc.steps.indexOf(after);
-    const st: Step = { id: `manual_${Date.now().toString(36)}`, seq: 0, breakBefore: false, kind: 'click', manual: true, ts: Date.now(), x: 0, y: 0, box: { x: 0, y: 0, w: 0, h: 0 }, vw: after.vw, vh: after.vh, url: '', title: '', label: '', role: '', _f: false, _a: false, _c: false };
+    const st: Step = { id: `manual_${Date.now().toString(36)}`, seq: 0, breakBefore: false, kind: 'click', manual: true, ts: Date.now(), x: 0, y: 0, box: { x: 0, y: 0, w: 0, h: 0 }, vw: after.vw, vh: after.vh, url: '', title: '', label: '', role: '', task: groups()[screen][0].task, _f: false, _a: false, _c: false };
     doc.steps.splice(i + 1, 0, st); sel = st; rebuild(screen);
     const row = list.querySelector<HTMLElement>(`[data-id="${st.id}"]`); if (row) editText(st, row);
   }
@@ -405,6 +540,58 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
     { label: 'Move down', disabled: stepIndex() < 0 || stepIndex() >= doc.steps.length - 1, run: () => move(1) },
   ]);
 
+  // ---- tasks: a name for several screenshots
+  /** screens `from` to `to` (0-based, both included) belong to the task `name`; an empty name takes them out of any task */
+  function setTask(from: number, to: number, name: string) {
+    const g = groups(); from = Math.max(0, from); to = Math.min(g.length - 1, to); name = name.trim(); if (to < from) return;
+    const steps = g.slice(from, to + 1).flat();
+    if (steps.every((x) => (x.task ?? '') === name)) return;
+    push(); for (const x of steps) { if (name) x.task = name; else delete x.task; }
+    sel = null; picked = new Set(); rebuild(screen);
+    const n = to - from + 1, which = n === 1 ? `screen ${from + 1}` : `screens ${from + 1} to ${to + 1}`;
+    hooks.say(name ? `${which[0].toUpperCase()}${which.slice(1)} ${n === 1 ? 'is' : 'are'} in the task “${name}” now.` : `Took ${which} out of ${n === 1 ? 'its' : 'their'} task.`);
+  }
+  async function groupDialog() {
+    const g = groups(); if (!g.length) return;
+    const names = [...new Set(doc.steps.map((x) => (x.task ?? '').trim()).filter(Boolean))], fresh = '(a new name, typed above)';
+    const ps = pickedScreens(), lo = (ps.length ? ps[0] : screen) + 1, hi = (ps.length ? ps[ps.length - 1] : screen) + 1;
+    const fields: Parameters<typeof form>[2] = [{ label: 'Task name', kind: 'text', value: taskOf(screen) }];
+    if (names.length) fields.push({ label: 'Or an existing task', kind: 'choice', choices: [fresh, ...names], value: fresh });
+    fields.push({ label: 'From screen', kind: 'int', value: lo, min: 1, max: g.length }, { label: 'To screen', kind: 'int', value: hi, min: 1, max: g.length });
+    const r = await form('Group screens into a task', 'Group', fields); if (!r) return;
+    let nm = String(r['Task name']).trim(); const pick = r['Or an existing task'] as string | undefined; if (pick && pick !== fresh) nm = pick;
+    if (!nm) { hooks.say('Give the task a name.'); return; }
+    let a = Number(r['From screen']) - 1, b = Number(r['To screen']) - 1; if (a > b) [a, b] = [b, a];
+    setTask(a, b, nm);
+  }
+  const addToTaskAbove = () => { if (screen > 0 && taskOf(screen - 1)) setTask(screen, screen, taskOf(screen - 1)); };
+  const takeOutOfTask = () => { const ps = pickedScreens(); if (ps.length > 1) setTask(ps[0], ps[ps.length - 1], ''); else setTask(screen, screen, ''); };
+  async function renameTask() {
+    const old = taskOf(screen); if (!old) { hooks.say('This screen is not in a task. Use Task > Group screens into a task.'); return; }
+    const r = await form('Rename task', 'Rename', [{ label: 'Task name', kind: 'text', value: old }]); if (!r) return;
+    const nm = String(r['Task name']).trim(); if (!nm || nm === old) return;
+    push(); for (const x of doc.steps) if ((x.task ?? '') === old) x.task = nm;
+    rebuild(screen); hooks.say(`Renamed the task to “${nm}”.`);
+  }
+  function ungroupTask() {
+    const old = taskOf(screen); if (!old) return;
+    push(); for (const x of doc.steps) if ((x.task ?? '') === old) delete x.task;
+    picked = new Set(); rebuild(screen); hooks.say(`Removed the task “${old}”: its screens stay, without a task. Undo brings it back.`);
+  }
+  const taskItems = () => [
+    { label: 'Group screens into a task...', hint: 'Name a task and choose the screens in it: they get a heading in the list and are grouped on the slides and in the guide', disabled: !groups().length, run: groupDialog },
+    { label: 'Add to the task above', hint: 'Make this screen part of the task of the screen before it', disabled: !(screen > 0 && taskOf(screen - 1) && taskOf(screen) !== taskOf(screen - 1)), run: addToTaskAbove },
+    null,
+    { label: 'Rename task...', hint: "Change this task's name (double-click its heading does the same)", disabled: !taskOf(screen), run: renameTask },
+    { label: 'Take this screen out of its task', hint: 'Leave this screen without a task', disabled: !taskOf(screen), run: takeOutOfTask },
+    { label: 'Ungroup the task', hint: 'Remove the task: its screens stay, without a task', disabled: !taskOf(screen), run: ungroupTask },
+  ];
+  taskMenuBtn.onclick = () => popup(taskMenuBtn, taskItems());
+  function rowMenu(x: number, y: number) {
+    const n = pickedRows().length;
+    popup({ getBoundingClientRect: () => new DOMRect(x, y, 0, 0) }, [...taskItems(), null, { label: n > 1 ? `Delete ${n} rows` : 'Delete', danger: true, hint: 'Delete the picked screens with their steps, and picked steps (Undo brings them back)', run: deleteSelection }]);
+  }
+
   // ---- the Screen menu
   async function screenshot(g: Step[]) {
     const url = pictureOf(key, g); if (!url) return null;
@@ -415,12 +602,16 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
     return c;
   }
   const copyScreen = async () => { const g = groups()[screen]; if (!g) return; const c = await screenshot(g); if (c) { await xl.copyImage(await toPng(c)); hooks.say('Copied this screen with its boxes and numbers.'); } };
-  function mergePrev() { const g = groups()[screen]; if (!g || screen === 0) return; push(); g[0].breakBefore = false; rebuild(screen - 1); }
+  function mergePrev() {
+    const g = groups()[screen]; if (!g || screen === 0) return;
+    if (taskOf(screen) !== taskOf(screen - 1)) { hooks.say('These screens belong to different tasks. Screens can only be merged within a task.'); return; }
+    push(); g[0].breakBefore = false; rebuild(screen - 1);
+  }
   function splitHere() { if (!sel) return; const g = groups()[screen]; if (!g || g[0] === sel || !sel._f) return; push(); sel.breakBefore = true; rebuild(screen + 1); }
   function deleteScreen() {
     const g = groups()[screen]; if (!g) return;
     if (!confirm(`Delete screen ${screen + 1} and its ${g.length} ${g.length === 1 ? 'step' : 'steps'}? Undo brings it back.`)) return;
-    push(); const ids = new Set(g.map((s) => s.id)); doc.steps = doc.steps.filter((s) => !ids.has(s.id)); sel = null; rebuild(screen);
+    push(); const ids = new Set(g.map((s) => s.id)); doc.steps = doc.steps.filter((s) => !ids.has(s.id)); sel = null; picked = new Set(); rebuild(screen);
   }
   screenBtn.onclick = () => popup(screenBtn, [
     { label: 'Copy screenshot', hint: 'Copy this screen with its boxes, numbers and text, to paste into another app', run: copyScreen },
@@ -514,6 +705,33 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
     if (ext) await xl.copyTemplate({ dir, template });
     hooks.say(`Slide pack saved with ${no} ${no === 1 ? 'slide' : 'slides'}. Give the folder to Claude with the xlcapture-slides skill.`);
   }
+  // every screen as a slide: the session name over the task name over the screenshot, as the screenshots look under Appearance
+  async function slidesOf(): Promise<Slide[]> {
+    const out: Slide[] = [], title = name.value.trim() || doc.name;
+    for (const [i, g] of groups().entries()) {
+      let c = await screenshot(g); if (!c) continue;
+      if (c.width > MAX_PICTURE_PX) {                              // a screenshot wider than this is made smaller, so the file stays a size that can be sent
+        const k = MAX_PICTURE_PX / c.width, small = el('canvas', { width: MAX_PICTURE_PX, height: Math.max(1, Math.round(c.height * k)) }), cx = small.getContext('2d')!;
+        cx.imageSmoothingQuality = 'high'; cx.drawImage(c, 0, 0, small.width, small.height); c = small;
+      }
+      out.push({ title, subtitle: (g[0].task ?? '').trim(), alt: `Screen ${i + 1}: ${g.map((x) => `${x.seq}. ${plain(x)}`).join('; ')}`, png: await toPng(c), w: c.width, h: c.height });
+    }
+    return out;
+  }
+  async function exportSlides(kind: 'pptx' | 'pdf') {
+    endEdit(true);
+    if (!groups().length) { hooks.say('There are no screens to export.'); return; }
+    const pptx = kind === 'pptx';
+    const dest = await xl.pickFile({ title: pptx ? 'Save the PowerPoint' : 'Save the PDF', name: slug(), ext: kind, label: pptx ? 'PowerPoint presentation' : 'PDF document' });
+    if (!dest) return;
+    try {
+      hooks.say(pptx ? 'Making the PowerPoint...' : 'Making the PDF...');
+      const slides = await slidesOf();
+      if (!slides.length) { hooks.say('There are no screenshots to export.'); return; }
+      const file = await xl.writeFile({ path: dest, bytes: pptx ? await pptxBytes(slides) : await pdfOfSlides(slides) });
+      hooks.say(pptx ? `Saved a ${slides.length}-slide PowerPoint to ${file}` : `Saved a ${slides.length}-page guide to ${file}`);
+    } catch (e) { hooks.say(`Could not export: ${(e as Error).message}`); }
+  }
   async function shareSession() { const p = await xl.sessionShare({ key, doc: prepared() }); if (p) hooks.say('Saved a copy only XL-Capture can open.'); }
   async function chooseTemplate() { const p = await xl.chooseTemplate(); if (p) { await xl.setSettings({ sesTemplate: p }); hooks.say('That template will be used for slide packs.'); } }
   shareBtn.onclick = async () => {
@@ -521,6 +739,8 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
     popup(shareBtn, [
       { label: 'Share session...', hint: 'Save a copy that only XL-Capture can open, to send to a colleague', run: shareSession },
       null,
+      { label: 'PowerPoint...', hint: 'One slide per screen: the session name as the title, the task as the subtitle, then the screenshot as it looks under Appearance', run: () => exportSlides('pptx') },
+      { label: 'PDF guide...', hint: 'One page per screen: the session name as the title, the task as the subtitle, then the screenshot as it looks under Appearance', run: () => exportSlides('pdf') },
       { label: 'Pictures...', hint: 'Save every screen, marked up, as PNG files', run: exportPictures },
       { label: 'Slide pack for Claude...', hint: 'One slide per screenshot, grouped by task: a folder Claude turns into the slide pack PowerPoint', run: exportPack },
       { label: s.sesTemplate ? `Slide template: ${s.sesTemplate.split(/[\\/]/).pop()}...` : 'Choose the slide template...', hint: 'The PowerPoint template the slide pack is built on', run: chooseTemplate },
@@ -531,7 +751,7 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
   const prepared = (): SessionDoc => { renumber(doc); doc.name = name.value.trim() || doc.name; return doc; };
   async function save() {
     endEdit(true);
-    try { savedPath = await xl.sessionSave({ key, doc: prepared() }); dirty = false; hooks.changed(); hooks.saved(savedPath); syncTools(); hooks.say(`Saved ${savedPath.split(/[\\/]/).pop()}.`); }
+    try { savedPath = await xl.sessionSave({ key, doc: prepared() }); for (const x of doc.steps) delete x._src; dirty = false; hooks.changed(); hooks.saved(savedPath); syncTools(); hooks.say(`Saved ${savedPath.split(/[\\/]/).pop()}.`); }
     catch (e) { hooks.say(`The session could not be saved: ${(e as Error).message}`); }
   }
   saveBtn.onclick = save;
@@ -552,8 +772,9 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
     if (cmd && k === 'z') { e.preventDefault(); e.shiftKey ? restore(redo, undo) : restore(undo, redo); return; }
     if (cmd && k === 'y') { e.preventDefault(); restore(redo, undo); return; }
     if (cmd && k === 'c') { e.preventDefault(); copyScreen(); return; }
+    if (cmd && k === 'a') { e.preventDefault(); picked = new Set(rows.map((r) => r.key)); for (const r of rows) r.el?.setAttribute('aria-selected', 'true'); return; }
     if (cmd) return;
-    if ((k === 'delete' || k === 'backspace') && sel) { e.preventDefault(); deleteStep(); return; }
+    if ((k === 'delete' || k === 'backspace') && picked.size) { e.preventDefault(); deleteSelection(); return; }
     if ((k === 'enter' || k === 'f2') && sel) { e.preventDefault(); const r = list.querySelector<HTMLElement>(`[data-id="${sel.id}"]`); if (r) editText(sel, r); return; }
     if (k === 'arrowdown' || k === 'arrowup') {
       e.preventDefault();
