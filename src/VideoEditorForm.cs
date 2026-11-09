@@ -17,7 +17,7 @@ namespace SnapLite
     class VideoEditorForm : DpiForm
     {
         public static readonly List<VideoEditorForm> Open = new List<VideoEditorForm>();
-        VProject project = new VProject();
+        VProject project = new VProject(); bool fitSync;
         readonly VTimeline timeline; readonly VCanvas canvas; readonly Panel rail, toolPanel, props, center, timelineBox; readonly FlowLayoutPanel toolFlow, propFlow;
         readonly Label timeLabel, title, status, canvasHint; readonly List<ToolChip> toolChips = new List<ToolChip>(); readonly RoundBtn playBtn; readonly ComboBox fitBox; readonly TrackBar zoomBar;
         readonly List<RailButton> railBtns = new List<RailButton>(); string tool = "media";
@@ -96,7 +96,7 @@ namespace SnapLite
             {
                 var key = (string)tt[0]; var chip = new ToolChip((string)tt[1], (Ic)tt[2], (string)tt[3]) { Tag = key, Location = new Point(cbx, Dpi.S(6)) };
                 chip.Click += delegate { SetCanvasTool(key); }; canvasBar.Controls.Add(chip); toolChips.Add(chip); cbx += chip.Width + Dpi.S(4);
-                tips.SetToolTip(chip, key == "select" ? "Select and move things on the video (V)" : key == VKind.Box ? "Drag on the video to draw a box that draws itself (B)" : "Click on the video to place a callout that slides in from the right (C)");
+                tips.SetToolTip(chip, key == "select" ? "Select and move things on the video (V)" : key == VKind.Box ? "Drag on the video to draw a dashed box that fades in (B)" : "Click on the video to place a callout that slides in from the right (C)");
             }
             canvasHint = new Label { AutoSize = false, ForeColor = Theme.Slate, Font = Theme.Body(9f), TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, UseMnemonic = false };
             canvasBar.Controls.Add(canvasHint); canvasBar.Resize += delegate { canvasHint.SetBounds(cbx + Dpi.S(14), 0, Math.Max(10, canvasBar.Width - cbx - Dpi.S(28)), canvasBar.Height); };
@@ -109,7 +109,24 @@ namespace SnapLite
             timeLabel = new Label { AutoSize = false, Font = Theme.Semi(10f), ForeColor = Theme.Ink, TextAlign = ContentAlignment.MiddleLeft, Size = Dpi.S(200, 30) };
             fitBox = new ThemedCombo { Width = Dpi.S(86), Font = Theme.Body(9.5f), AccessibleName = "Canvas zoom" };
             fitBox.Items.AddRange(new object[] { "Fit", "25%", "50%", "75%", "100%", "150%", "200%" }); fitBox.SelectedIndex = 0;
-            fitBox.SelectedIndexChanged += delegate { var s = (string)fitBox.SelectedItem; canvas.Zoom = s == "Fit" ? 0 : int.Parse(s.TrimEnd('%')) / 100f; canvas.Invalidate(); };
+            fitBox.SelectedIndexChanged += delegate
+            {
+                if (fitSync) return; var s = (string)fitBox.SelectedItem; if (s == null) return;
+                if (s == "Fit") { canvas.Zoom = 0; canvas.Pan = PointF.Empty; } else { var k = int.Parse(s.TrimStart('~').TrimEnd('%')) / 100f; canvas.ZoomTo(new Point(canvas.Width / 2, canvas.Height / 2), k); }
+                canvas.Invalidate();
+            };
+            // Ctrl + the wheel (or a pinch on a touchpad) zooms the canvas about the pointer: the box shows the zoom, as a percentage
+            canvas.ZoomChanged += delegate
+            {
+                fitSync = true;
+                try
+                {
+                    foreach (var it in fitBox.Items.Cast<object>().Where(o => ((string)o).StartsWith("~")).ToList()) fitBox.Items.Remove(it);
+                    if (canvas.Zoom <= 0) fitBox.SelectedItem = "Fit";
+                    else { string t = Math.Round(canvas.CurrentK * 100).ToString("0") + "%"; if (fitBox.Items.Contains(t)) fitBox.SelectedItem = t; else { fitBox.Items.Add("~" + t); fitBox.SelectedItem = "~" + t; } }
+                }
+                finally { fitSync = false; }
+            };
             status = canvasHint;      // messages show in the canvas bar, where there is room for them
             playBar.Controls.AddRange(new Control[] { prevB, backB, playBtn, fwdB, nextB, timeLabel, fitBox });
             playBar.Resize += delegate
@@ -377,12 +394,16 @@ namespace SnapLite
                 case VKind.Highlight: c.W = 520 * u; c.H = 90 * u; c.Color = Color.FromArgb(255, 230, 0).ToArgb(); break;
                 case VKind.Blur: c.W = 420 * u; c.H = 200 * u; c.X = project.Width * 0.25; c.Y = -project.Height * 0.25; c.Thickness = 10 * u; c.TransIn = c.TransOut = ""; break;
                 case VKind.Spotlight: c.W = 460 * u; c.H = 300 * u; c.X = -project.Width * 0.2; break;
-                case VKind.Box: c.W = 520 * u; c.H = 260 * u; c.Color = Color.FromArgb(0xFF, 0x3B, 0x30).ToArgb(); c.Thickness = Math.Max(3, Math.Round(project.Width / 320.0)); c.TransIn = c.TransOut = ""; c.Length = 3; break;
+                case VKind.Box: c.W = 520 * u; c.H = 260 * u; c.Color = Color.FromArgb(0xE0, 0x1A, 0x3A).ToArgb(); c.Thickness = Math.Max(3, Math.Round(project.Width / 430.0)); c.TransIn = c.TransOut = ""; c.Length = 3; break;
                 case VKind.SlideCallout:
-                    c.Runs = new List<VRun> { CoType.TitleRun("Heading"), new VRun { Text = "\n" + CoType.Bullet + "Your text here" } };
-                    c.Text = "Heading\n" + CoType.Bullet + "Your text here"; c.FontName = CoType.Body; c.Bold = false; c.FontSize = 32 * 4 / 3.0 * project.Width / 1920; c.Fill = Color.FromArgb(0xE3, 0x19, 0x37).ToArgb(); c.TextColor = Color.White.ToArgb();
-                    c.Y = -project.Height * 0.3; c.TransIn = c.TransOut = ""; c.Length = VRender.CalloutLength(project, c); break;
+                    // as in the example video: a square red panel against the right edge, about half the width of the video, its white text centred
+                    c.Runs = new List<VRun> { new VRun { Text = "Your text here" } };
+                    c.Text = "Your text here"; c.FontName = CoType.Body; c.Bold = false; c.FontSize = 32 * 4 / 3.0 * project.Width / 1920; c.Fill = Color.FromArgb(0xF0, 0x0F, 0x2E).ToArgb(); c.TextColor = Color.White.ToArgb();
+                    c.TextCenter = true; c.CoW = Math.Round(project.Width * 0.514); c.CoH = Math.Round(project.Height * 0.196); c.TypeSpeed = 60;
+                    c.Y = project.Height * 0.15; c.TransIn = c.TransOut = ""; c.Length = VRender.CalloutLength(project, c); break;
             }
+            // the person's own default for these two (set from the clip's properties) replaces the built-in look
+            if (VKind.Animates(kind) && VDefaults.Has(kind)) { VDefaults.Apply(c, project); if (kind == VKind.SlideCallout) c.Length = VRender.CalloutLength(project, c); }
             return c;
         }
 
@@ -400,6 +421,18 @@ namespace SnapLite
             if (c != null && c.Kind == VKind.Media && t >= c.Start - 0.001 && t <= c.End + 0.001) { var m = MediaStore.Get(c.File); if (m != null && m.HasVideo) return c; }
             for (int i = project.Tracks.Count - 1; i >= 0; i--) { var tr = project.Tracks[i]; if (tr.Hidden) continue; foreach (var o in tr.Clips) if (o.Kind == VKind.Media && t >= o.Start && t < o.End) { var m = MediaStore.Get(o.File); if (m != null && m.HasVideo) return o; } }
             return null;
+        }
+        // a move for the box: it ends at the playhead, leading in from up to 0.7 s before it (no further back than the move before it), and arrives where the box is now
+        void AddBoxMove(VClip c)
+        {
+            double local = Math.Max(0, Math.Min(c.Length - 0.05, timeline.Time - c.Start));
+            double prevEnd = c.Moves.Where(o => o.End <= local + 0.001).Select(o => o.End).DefaultIfEmpty(0).Max(), at = Math.Max(prevEnd, local - 0.7), len = local - at;
+            if (len < 0.1) { at = local; len = 0.7; }
+            if (c.Moves.Any(o => at < o.End - 0.001 && at + len > o.At + 0.001)) { Say("There is already a move here. Moves cannot sit on top of each other."); return; }
+            Push("move"); var r = VRender.BoxAt(project, c, c.Start + at + len);
+            var mv = new VMove { At = at, Len = len, X = r.X + r.Width / 2 - project.Width / 2.0, Y = r.Y + r.Height / 2 - project.Height / 2.0, W = r.Width / Math.Max(0.01, c.Scale), H = r.Height / Math.Max(0.01, c.Scale) };
+            c.Moves.Add(mv); c.Moves.Sort((a, b) => a.At.CompareTo(b.At)); Changed();
+            Say("Move added, ending at the playhead. Drag the box on the canvas to where it should arrive.");
         }
         // the zoom the panel changes, as in Camtasia: the one over the playhead, else a new one ending at the playhead that starts from what is shown there
         VZoom ZoomAtPlayhead(VClip c)
@@ -432,7 +465,7 @@ namespace SnapLite
                     break;
                 }
                 case "annotations":
-                    Head("Animated", w); Note("Click one, then draw on the video. Box draws itself round an area; Slide-in callout slides in from the right and types itself.", w);
+                    Head("Animated", w); Note("Click one, then draw on the video. Box is a dashed box round an area, which fades in and out; Slide-in callout slides in from the right and types itself.", w);
                     Tile("anno:" + VKind.Box, "Box", Ic.SelectRect, w); Tile("anno:" + VKind.SlideCallout, "Slide-in callout", Ic.Callout, w);
                     Head("Annotations", w); Note("Drag onto the timeline or the canvas, or double-click to add at the playhead. Double-click text on the canvas to change it.", w);
                     foreach (var k in new[] { VKind.Callout, VKind.Text, VKind.Keystroke, VKind.Arrow, VKind.Rect, VKind.Ellipse, VKind.Highlight, VKind.Blur, VKind.Spotlight }) Tile("anno:" + k, VKind.Name(k), AnnoIcon(k), w);
@@ -811,8 +844,17 @@ namespace SnapLite
                 if (c.HasMedia) PButton("Fit to the canvas", w, delegate { Push("fit"); c.X = c.Y = c.Rotation = 0; c.Scale = 1; Changed(); });
                 if (c.Kind == VKind.Box)
                 {
-                    PSub("Animation", w); PNote("Draws itself clockwise from the top-left corner, then its dots keep moving round it until it ends.", w);
-                    Num("Draws in over (s)", c.DrawTime, 0, 10, 2, v => c.DrawTime = v, w); Num("Dots move (dots a second)", c.Spin, 0, 30, 1, v => c.Spin = v, w); PNote("0 keeps the dots still once it is drawn.", w);
+                    PSub("Animation", w); PNote("Fades in, its dashes keep moving round it counter-clockwise, then it fades out at its end.", w);
+                    Num("Fades in and out over (s)", c.DrawTime, 0, 10, 2, v => c.DrawTime = v, w); Num("Dashes move (laps a second)", c.Spin, 0, 5, 2, v => c.Spin = v, w); PNote("0 keeps the dashes still once it is drawn.", w);
+                    PSub("Moves", w); PNote("A move carries the box, and its size, to somewhere else. Put the playhead where it should arrive, add a move, then drag the box (or its corners) on the canvas to where it should be.", w);
+                    PButton("Add a move ending at the playhead", w, delegate { AddBoxMove(c); });
+                    for (int mi = 0; mi < c.Moves.Count; mi++)
+                    {
+                        var mv = c.Moves[mi]; int idx = mi;
+                        Num("Move " + (mi + 1) + " starts (s)", mv.At, 0, 3600, 2, v => mv.At = v, w); Num("Move " + (mi + 1) + " takes (s)", mv.Len, 0, 60, 2, v => mv.Len = v, w);
+                        Choice("Move " + (mi + 1) + " easing", mv.Ease, VEase.Codes, VEase.Names, v => mv.Ease = v, w);
+                        PButton("Delete move " + (mi + 1), w, delegate { Push("move"); c.Moves.RemoveAt(idx); Changed(); });
+                    }
                 }
                 else if (c.Kind == VKind.SlideCallout)
                 {
@@ -825,6 +867,13 @@ namespace SnapLite
                     PSub(VKind.IsAnnotation(c.Kind) ? "Behavior (in and out)" : "Transitions", w);
                     Combo(VTrans.SpansIn(project, c) ? "In (across the cut)" : "In", c.TransIn, v => VTrans.SetKind(project, c, true, v), w); Num("In takes (s)", c.TransInLen, 0.03, 10, 2, v => VTrans.SetLen(project, c, true, v), w);
                     Combo(VTrans.SpansOut(project, c) ? "Out (across the cut)" : "Out", c.TransOut, v => VTrans.SetKind(project, c, false, v), w); Num("Out takes (s)", c.TransOutLen, 0.03, 10, 2, v => VTrans.SetLen(project, c, false, v), w);
+                }
+                if (c.Kind == VKind.Box || c.Kind == VKind.SlideCallout)
+                {
+                    string what = c.Kind == VKind.Box ? "boxes" : "slide-in callouts";
+                    PSub("Default", w); PNote("Every new " + (c.Kind == VKind.Box ? "box" : "slide-in callout") + " will start with this one's look and timing" + (c.Kind == VKind.SlideCallout ? " (not its text)" : "") + ". Ones already in a video do not change.", w);
+                    PButton("Set as the default for new " + what, w, delegate { VDefaults.Save(c, project); Say("Saved. New " + what + " will look like this one."); BuildProps(); });
+                    if (VDefaults.Has(c.Kind)) PButton("Go back to the built-in look", w, delegate { VDefaults.Reset(c.Kind); Say("New " + what + " use the built-in look again."); BuildProps(); });
                 }
                 if (c.Kind == VKind.Media)
                 {
@@ -858,6 +907,7 @@ namespace SnapLite
             {
                 PHead("Project", w);
                 PNote(project.Width + " × " + project.Height + ", " + project.Fps + " frames a second.\nLength " + VTimeline.Clock(project.Duration) + ", " + project.AllClips.Count() + " clips on " + project.Tracks.Count + " tracks.", w);
+                Colour("Canvas background", project.Background, v => project.Background = v, w);
                 PButton("Project settings...", w, delegate { ProjectSettings(); });
                 PSub("Getting started", w);
                 PNote("• Drag media, annotations, transitions and effects from the panel on the left onto the timeline.\n• Click a clip to see its properties here.\n• Space plays. S splits at the playhead. Shift+drag on the ruler chooses a range; Delete takes it out of every track.\n• Export makes an MP4 of the whole timeline.", w);
@@ -1052,6 +1102,7 @@ namespace SnapLite
 
 #if DEVCHECKS      // what the dev check drives
         internal VProject ProjectForTest { get { return project; } }
+        internal VClip NewAnnotationForTest(string kind, double t) { return NewAnnotation(kind, t); }
         internal void SeekForTest(double t) { SetTime(t, false); }
         internal void SelectForTest(VClip c, VZoom z) { canvas.EndEdit(true); Select(c); timeline.SelectedZoom = z; canvas.SelectedZoom = z; BuildProps(); timeline.Invalidate(); canvas.Invalidate(); }
         internal void ToolForTest(string k) { SetTool(k); }
@@ -1278,7 +1329,7 @@ namespace SnapLite
     // ------------------------------------------------------------------ the canvas: the project at the playhead, and handles to move what is selected
     class VCanvas : Control
     {
-        public Func<VProject> Project; public Func<double> Time; public PreviewFrames Frames; public VClip Selected; public VZoom SelectedZoom; public float Zoom;      // Zoom 0: fit
+        public Func<VProject> Project; public Func<double> Time; public PreviewFrames Frames; public VClip Selected; public VZoom SelectedZoom; public float Zoom; public PointF Pan; public event Action ZoomChanged;      // Zoom 0: fit; Pan: how far the picture is moved from the middle when zoomed in
         public event Action<string> BeforeChange; public event Action Changed, DragEnded; public event Action<VClip> Picked, EditText;
         public string Tool = "select"; public event Action<string, RectangleF> Create; bool drawing; PointF drawA, drawB;
         // typing a slide-in callout's text in place
@@ -1349,8 +1400,29 @@ namespace SnapLite
         RectangleF Frame()
         {
             var p = Project(); float pad = Dpi.S(20); float k = Zoom > 0 ? Zoom : Math.Min((Width - pad * 2) / p.Width, (Height - pad * 2) / p.Height);
-            k = Math.Max(0.02f, k); float w = p.Width * k, h = p.Height * k; return new RectangleF((Width - w) / 2, (Height - h) / 2, w, h);
+            k = Math.Max(0.02f, k); float w = p.Width * k, h = p.Height * k;
+            var pn = Zoom > 0 ? new PointF(Math.Max(-Math.Max(0, (w - Width) / 2 + Dpi.S(40)), Math.Min(Math.Max(0, (w - Width) / 2 + Dpi.S(40)), Pan.X)), Math.Max(-Math.Max(0, (h - Height) / 2 + Dpi.S(40)), Math.Min(Math.Max(0, (h - Height) / 2 + Dpi.S(40)), Pan.Y))) : PointF.Empty;
+            return new RectangleF((Width - w) / 2 + pn.X, (Height - h) / 2 + pn.Y, w, h);
         }
+        float FitK() { var p = Project(); float pad = Dpi.S(20); return Math.Max(0.02f, Math.Min((Width - pad * 2) / p.Width, (Height - pad * 2) / p.Height)); }
+        // zoom to `newK` (screen pixels per project pixel), keeping the point under `at` where it is; close to the fit size it goes back to Fit
+        public void ZoomTo(Point at, float newK)
+        {
+            var p = Project(); if (p == null) return; newK = Math.Max(0.05f, Math.Min(8f, newK));
+            var pp = ToProject(at); float fit = FitK();
+            if (Math.Abs(newK - fit) < fit * 0.03f) { Zoom = 0; Pan = PointF.Empty; }
+            else { Zoom = newK; Pan = new PointF(at.X - pp.X * newK - (Width - p.Width * newK) / 2, at.Y - pp.Y * newK - (Height - p.Height * newK) / 2); }
+            Invalidate(); if (ZoomChanged != null) ZoomChanged();
+        }
+        public float CurrentK { get { return Project() == null ? 1 : K; } }
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            if (Project() == null || editor != null) { base.OnMouseWheel(e); return; }
+            if ((ModifierKeys & Keys.Control) != 0) { ZoomTo(e.Location, K * (float)Math.Pow(1.1, e.Delta / 120.0)); return; }
+            if (Zoom > 0) { if ((ModifierKeys & Keys.Shift) != 0) Pan = new PointF(Pan.X + e.Delta, Pan.Y); else Pan = new PointF(Pan.X, Pan.Y + e.Delta); Invalidate(); return; }
+            base.OnMouseWheel(e);
+        }
+        bool panning; Point panFrom; PointF panStart;
         float K { get { var f = Frame(); return f.Width / Project().Width; } }
         PointF ToScreen(PointF pp) { var f = Frame(); float k = f.Width / Project().Width; return new PointF(f.X + pp.X * k, f.Y + pp.Y * k); }
         PointF ToProject(Point sp) { var f = Frame(); float k = f.Width / Project().Width; return new PointF((sp.X - f.X) / k, (sp.Y - f.Y) / k); }
@@ -1382,6 +1454,7 @@ namespace SnapLite
 #if DEVCHECKS
                 var swp = Stopwatch.StartNew();
 #endif
+                Frames.WantSharp = !draft && Live == null; Frames.Refresh = delegate { try { if (IsHandleCreated && !IsDisposed) BeginInvoke((MethodInvoker)delegate { Invalidate(); }); } catch { } };
                 VRender.Render(buf, p, t, (c, src) => Frames.Get(c, src), true, draft);
 #if DEVCHECKS
                 double rq; VRender.Cost.TryGetValue("RENDER", out rq); VRender.Cost["RENDER"] = rq + swp.Elapsed.TotalMilliseconds; swp.Restart();
@@ -1402,7 +1475,7 @@ namespace SnapLite
                 // the box being drawn, dotted like the box it will be
                 var a = ToScreen(drawA); var b = ToScreen(drawB); var r = RectangleF.FromLTRB(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y), Math.Max(a.X, b.X), Math.Max(a.Y, b.Y));
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                using (var pen = new Pen(Color.FromArgb(0xFF, 0x3B, 0x30), Math.Max(2f, (float)Math.Round(p.Width / 320.0) * K)) { DashCap = DashCap.Round, StartCap = LineCap.Round, EndCap = LineCap.Round }) { pen.DashPattern = new[] { 0.001f, 2.2f }; g.DrawRectangle(pen, r.X, r.Y, r.Width, r.Height); }
+                using (var pen = new Pen(Color.FromArgb(0xE0, 0x1A, 0x3A), Math.Max(2f, (float)Math.Round(p.Width / 430.0) * K)) { DashCap = DashCap.Flat }) { pen.DashPattern = new[] { 4.05f, 2.75f }; g.DrawRectangle(pen, r.X, r.Y, r.Width, r.Height); }
             }
             Frames.AfterPaint();
 #if DEVCHECKS
@@ -1412,7 +1485,7 @@ namespace SnapLite
 #if DEVCHECKS
         public readonly List<double[]> PaintLog = new List<double[]>();      // when each paint started (ms), the timeline time it showed, and how long it took (ms)
 #endif
-        RectangleF SelBox() { var b = VRender.BoxOf(Project(), Selected); var a = ToScreen(b.Location); var z = ToScreen(new PointF(b.Right, b.Bottom)); return RectangleF.FromLTRB(a.X, a.Y, z.X, z.Y); }
+        RectangleF SelBox() { var b = VRender.BoxAt(Project(), Selected, Time()); var a = ToScreen(b.Location); var z = ToScreen(new PointF(b.Right, b.Bottom)); return RectangleF.FromLTRB(a.X, a.Y, z.X, z.Y); }
         PointF[] ArrowEnds() { var p = Project(); return new[] { ToScreen(new PointF((float)(p.Width / 2.0 + Selected.X), (float)(p.Height / 2.0 + Selected.Y))), ToScreen(new PointF((float)(p.Width / 2.0 + Selected.X2), (float)(p.Height / 2.0 + Selected.Y2))) }; }
         void DrawHandles(Graphics g, VProject p)
         {
@@ -1444,7 +1517,8 @@ namespace SnapLite
         protected override void OnMouseDown(MouseEventArgs e)
         {
             if (editor != null) { EndEdit(true); return; }      // a click away from the text being typed finishes it
-            Focus(); var p = Project(); if (p == null || e.Button != MouseButtons.Left) return; downAt = e.Location; started = false; grab = Grab.None;
+            Focus(); var p = Project(); if (p != null && e.Button == MouseButtons.Middle && Zoom > 0) { panning = true; panFrom = e.Location; panStart = Pan; Cursor = Cursors.SizeAll; return; }
+            if (p == null || e.Button != MouseButtons.Left) return; downAt = e.Location; started = false; grab = Grab.None;
             if (Tool != "select")
             {
                 var at = ToProject(e.Location);
@@ -1466,24 +1540,25 @@ namespace SnapLite
             }
             // what is under the pointer: the topmost clip showing now
             var pp = ToProject(e.Location); VClip hit = null;
-            foreach (var tr in p.Tracks) if (!tr.Hidden) foreach (var c in tr.Clips) if (t >= c.Start && t < c.End && Hit(p, c, pp)) hit = c;
+            foreach (var tr in p.Tracks) if (!tr.Hidden) foreach (var c in tr.Clips) if (t >= c.Start && t < c.End && Hit(p, c, pp, t)) hit = c;
             if (hit == null) return;
             if (!ReferenceEquals(hit, Selected)) { Selected = hit; if (Picked != null) Picked(hit); Invalidate(); }
             var track = p.TrackOf(hit); if (track != null && track.Lock) return;
             Begin(Grab.Move);
         }
         RectangleF obox;
-        void Begin(Grab g) { grab = g; downClip = Selected; ox = Selected.X; oy = Selected.Y; ox2 = Selected.X2; oy2 = Selected.Y2; ow = Selected.W; oh = Selected.H; os = Selected.Scale; obox = VRender.BoxOf(Project(), Selected); }
+        void Begin(Grab g) { grab = g; downClip = Selected; ox = Selected.X; oy = Selected.Y; ox2 = Selected.X2; oy2 = Selected.Y2; ow = Selected.W; oh = Selected.H; os = Selected.Scale; obox = VRender.BoxAt(Project(), Selected, Time()); }
         bool Near(PointF q, Point e) { return Math.Abs(q.X - e.X) <= Dpi.S(9) && Math.Abs(q.Y - e.Y) <= Dpi.S(9); }
-        static bool Hit(VProject p, VClip c, PointF pp)
+        static bool Hit(VProject p, VClip c, PointF pp, double t)
         {
-            var b = VRender.BoxOf(p, c);
+            var b = VRender.BoxAt(p, c, t);
             if (c.Kind == VKind.Arrow) { b.Inflate((float)c.Thickness * 2 + 10, (float)c.Thickness * 2 + 10); }
             return b.Contains(pp);
         }
         protected override void OnMouseMove(MouseEventArgs e)
         {
             var p = Project(); if (p == null) return;
+            if (panning) { Pan = new PointF(panStart.X + e.X - panFrom.X, panStart.Y + e.Y - panFrom.Y); Invalidate(); return; }
             if (drawing) { drawB = ToProject(e.Location); Invalidate(); return; }
             if (grab == Grab.None) { Cursor = Tool == "select" ? Cursors.Default : Cursors.Cross; return; }
             if (!started && Math.Abs(e.X - downAt.X) < 3 && Math.Abs(e.Y - downAt.Y) < 3) return;
@@ -1491,7 +1566,7 @@ namespace SnapLite
             float k = K; double dx = (e.X - downAt.X) / k, dy = (e.Y - downAt.Y) / k; var c = Selected;
             switch (grab)
             {
-                case Grab.Move: if (c.Kind == VKind.SlideCallout) { c.Y = oy + dy; break; } c.X = ox + dx; c.Y = oy + dy; if (c.Kind == VKind.Arrow) { c.X2 = ox2 + dx; c.Y2 = oy2 + dy; } if ((ModifierKeys & Keys.Alt) == 0) SnapCentre(p, c); break;
+                case Grab.Move: if (c.Kind == VKind.SlideCallout) { c.Y = oy + dy; break; } if (c.Kind == VKind.Box) { VRender.SetBoxRect(p, c, Time(), new RectangleF((float)(obox.X + dx), (float)(obox.Y + dy), obox.Width, obox.Height)); break; } c.X = ox + dx; c.Y = oy + dy; if (c.Kind == VKind.Arrow) { c.X2 = ox2 + dx; c.Y2 = oy2 + dy; } if ((ModifierKeys & Keys.Alt) == 0) SnapCentre(p, c); break;
                 case Grab.End1: c.X = ox + dx; c.Y = oy + dy; break;
                 case Grab.End2: c.X2 = ox2 + dx; c.Y2 = oy2 + dy; break;
                 case Grab.Corner:
@@ -1504,6 +1579,13 @@ namespace SnapLite
                         double top = corner == 0 ? at.Y : obox.Top, bottom = corner == 0 ? obox.Bottom : at.Y; if (bottom < top + 20) { if (corner == 0) top = bottom - 20; else bottom = top + 20; }
                         c.CoH = bottom - top; c.Y = (top + bottom) / 2 - p.Height / 2.0;
                         break;
+                    }
+                    if (c.Kind == VKind.Box)
+                    {
+                        // the opposite corner stays where it is
+                        var at2 = ToProject(e.Location); float fx = corner == 0 || corner == 3 ? obox.Right : obox.Left, fy = corner == 0 || corner == 1 ? obox.Bottom : obox.Top;
+                        float nx = Math.Abs(at2.X - fx) < 10 ? fx + (at2.X < fx ? -10 : 10) : at2.X, ny = Math.Abs(at2.Y - fy) < 10 ? fy + (at2.Y < fy ? -10 : 10) : at2.Y;
+                        VRender.SetBoxRect(p, c, Time(), RectangleF.FromLTRB(Math.Min(fx, nx), Math.Min(fy, ny), Math.Max(fx, nx), Math.Max(fy, ny))); break;
                     }
                     double sx = corner == 1 || corner == 2 ? 1 : -1, sy = corner >= 2 ? 1 : -1;
                     if (c.HasMedia)
@@ -1532,6 +1614,7 @@ namespace SnapLite
         void SnapCentre(VProject p, VClip c) { double tol = Dpi.S(8) / K; if (Math.Abs(c.X) < tol && c.Kind != VKind.Arrow) c.X = 0; if (Math.Abs(c.Y) < tol && c.Kind != VKind.Arrow) c.Y = 0; }
         protected override void OnMouseUp(MouseEventArgs e)
         {
+            if (panning) { panning = false; Cursor = Cursors.Default; return; }
             if (drawing)
             {
                 drawing = false; var r = RectangleF.FromLTRB(Math.Min(drawA.X, drawB.X), Math.Min(drawA.Y, drawB.Y), Math.Max(drawA.X, drawB.X), Math.Max(drawA.Y, drawB.Y));

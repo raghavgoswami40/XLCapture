@@ -62,15 +62,19 @@ const dur = (c: Clip) => c.b - c.a;
 export const maxTrans = (e: Edit, j: number) => Math.max(0.1, 2 * Math.min(dur(e.clips[j]), dur(e.clips[j + 1])));
 /** where a zoom starts and ends, once the animations before and after it are accounted for */
 export const zoomState = (zooms: Zoom[], t: number) => {
-  let s = { scale: 1, cx: 0.5, cy: 0.5 };
+  // the visible window (left/top edge and width, as fractions of the picture) moves in a straight line, so a zoom is a true zoom about one fixed
+  // point: zooming in on the right edge grows outwards from it at once, rather than zooming into the middle and then sliding across
+  const win = (z: { scale: number; cx: number; cy: number }) => { const w = 1 / Math.max(1, z.scale); return { w, l: clamp(z.cx, w / 2, 1 - w / 2) - w / 2, t: clamp(z.cy, w / 2, 1 - w / 2) - w / 2 }; };
+  const back = (v: { w: number; l: number; t: number }) => ({ scale: 1 / v.w, cx: v.l + v.w / 2, cy: v.t + v.w / 2 });
+  let s = { w: 1, l: 0, t: 0 };
   for (const z of [...zooms].sort((x, y) => x.at - y.at)) {
     if (t < z.at) break;
-    const to = { scale: z.scale, cx: z.cx, cy: z.cy };
+    const to = win(z);
     if (t >= z.at + z.len || z.len <= 0) { s = to; continue; }
     const k = ease(z.ease, (t - z.at) / z.len);
-    return { scale: s.scale + (to.scale - s.scale) * k, cx: s.cx + (to.cx - s.cx) * k, cy: s.cy + (to.cy - s.cy) * k };
+    return back({ w: s.w + (to.w - s.w) * k, l: s.l + (to.l - s.l) * k, t: s.t + (to.t - s.t) * k });
   }
-  return s;
+  return back(s);
 };
 
 export interface Layer { clip: number; src: number; weight: number }

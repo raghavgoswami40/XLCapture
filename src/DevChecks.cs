@@ -730,6 +730,23 @@ namespace SnapLite
         static Bitmap ShotUp(VideoEditorForm f) { f.RestoreForTest(); for (int i = 0; i < 10; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(20); } return Shot(f); }
         // the video editor window (Camtasia-style): open a recording, add annotations, a zoom, a transition and effects, split, photograph each step,
         // export an MP4 and read it back, and save and reload the project. args: video, output folder
+        // photographs the Box and the Slide-in callout at a run of times, on white, to compare with the example videos: --annotation-look <folder>
+        public static int AnnotationLook(string[] args)
+        {
+            string dir = args[1]; Directory.CreateDirectory(dir);
+            Func<VClip, VProject> proj = delegate(VClip c) { var pr = new VProject { Background = unchecked((int)0xFFFFFFFF) }; var tr = new VTrack(); tr.Clips.Add(c); pr.Tracks.Add(tr); return pr; };
+            // the box of the example: 640 x 79 at first, then it moves down and shrinks to 432 x 79 over 0.7 s
+            var box = new VClip { Kind = VKind.Box, Start = 0, Length = 6, X = -540, Y = -90, W = 640, H = 79, Color = System.Drawing.Color.FromArgb(0xE0, 0x1A, 0x3A).ToArgb(), Thickness = Math.Round(1920 / 430.0), DrawTime = 0.6, Spin = 0.85, TransIn = "", TransOut = "" };
+            box.Moves.Add(new VMove { At = 1.5, Len = 0.7, X = -540 - 104, Y = -90 + 79, W = 432, H = 79 });
+            var cp = proj(box);
+            // the callout, as the editor makes a new one
+            var co = new VClip { Kind = VKind.SlideCallout, Start = 0, Runs = new List<VRun> { new VRun { Text = "Complete fills the Installed quantity with the step quantity." } }, Text = "Complete fills the Installed quantity with the step quantity.", FontName = CoType.Body, FontSize = 32 * 4 / 3.0, Fill = System.Drawing.Color.FromArgb(0xF0, 0x0F, 0x2E).ToArgb(), TextColor = System.Drawing.Color.White.ToArgb(), TextCenter = true, CoW = Math.Round(1920 * 0.514), CoH = Math.Round(1080 * 0.196), TypeSpeed = 60, Y = 1080 * 0.15, TransIn = "", TransOut = "" };
+            var pp = proj(co); co.Length = VRender.CalloutLength(pp, co);
+            int n = 0; Action<VProject, double, string> shot = delegate(VProject pr, double t, string name) { using (var b = new System.Drawing.Bitmap(1920, 1080)) { VRender.Render(b, pr, t, (c, s) => null, false); b.Save(Path.Combine(dir, name + ".png"), System.Drawing.Imaging.ImageFormat.Png); n++; } };
+            foreach (var t in new[] { 0.15, 0.3, 0.6, 1.2, 1.6, 1.75, 1.9, 2.05, 2.3, 3.0, 3.1, 3.2 }) shot(cp, t, "box-" + t.ToString("0.00"));
+            foreach (var t in new[] { 0.05, 0.1, 0.2, 0.3, 0.45, 0.6, 0.8, 1.2, 2.0, co.Length - 0.1 }) shot(pp, t, "callout-" + t.ToString("0.00"));
+            Console.WriteLine("annotation look: " + n + " pictures in " + dir + "; callout lasts " + co.Length.ToString("0.0") + " s"); return 0;
+        }
         public static int VideoStudioTest(string[] args)
         {
             string video = args[1], outDir = args[2], logPath = args.Length > 3 ? args[3] : null; Directory.CreateDirectory(outDir); int fails = 0;
@@ -746,6 +763,7 @@ namespace SnapLite
             check(m.FramesDone && m.Frames.Count > 0, "the preview copy was made (" + m.Frames.Count + " pictures)");
             check(!m.HasAudio || m.Sound != null, "the sound was read");
             var p = f.ProjectForTest; var clip = p.Tracks[0].Clips[0];
+            check(p.Background == Color.White.ToArgb() || p.Background == unchecked((int)0xFFFFFFFF), "a new project's canvas is white to begin with"); p.Background = unchecked((int)0xFF000000);      // the checks below look for marks against a black ground
             check(Math.Abs(clip.Length - m.Duration) < 0.2, "the video is on the timeline at its full length");
             f.SeekForTest(Math.Min(2.0, clip.Length / 3)); pump(600);
             using (var b = ShotUp(f)) b.Save(Path.Combine(outDir, "vs-1-open.png"), ImageFormat.Png);
@@ -764,7 +782,7 @@ namespace SnapLite
             var cr = VRender.BoxOf(p, sc); var coR = Rectangle.Round(new RectangleF(cr.X / 2, cr.Y / 2, cr.Width / 2 - 1, cr.Height / 2));
             int[] boxPx = new int[3], coPx = new int[3]; double[] at = { t1 + 0.1, t1 + 0.6, t1 + 1.8 };
             for (int i = 0; i < 3; i++) using (var b = annoAt(at[i])) { boxPx[i] = count(b, isBox, boxR); coPx[i] = count(b, isFill, coR); b.Save(Path.Combine(outDir, "vs-anno-" + i + ".png"), ImageFormat.Png); }
-            check(boxPx[0] < boxPx[1] && boxPx[1] < boxPx[2], "the box draws itself in (" + string.Join(", ", boxPx) + " dots)");
+            check(boxPx[0] < boxPx[1] && Math.Abs(boxPx[1] - boxPx[2]) < boxPx[1] / 5, "the box fades in and then stays (" + string.Join(", ", boxPx) + " dots)");
             check(coPx[0] < coPx[1] && Math.Abs(coPx[1] - coPx[2]) < coPx[2] / 10, "the callout slides in from the right (" + string.Join(", ", coPx) + ")");
             using (var b = annoAt(sc.End - 0.05)) check(count(b, isFill, coR) < coPx[2] / 3, "the callout slides out at its end");
             // playing: stopped and started quickly, played to the end, and paused by an edit
@@ -780,7 +798,28 @@ namespace SnapLite
                 check(was && !f.PlayingForTest, "an edit while playing pauses it");
                 f.SeekForTest(Math.Min(2.0, clip.Length / 3));
             }
-            check(bx.DrawTime == 1.0, "a new box draws itself in over 1 second");
+            check(bx.DrawTime == 0.5, "a new box fades in over half a second");
+            {
+                // a zoom in on the right side grows out from the right edge at once (a true zoom about a fixed point), not into the middle first
+                var zc = new VClip(); zc.Zooms.Add(new VZoom { At = 0, Len = 1, Scale = 2, Cx = 0.9, Cy = 0.5, Ease = "linr" });
+                double zs, zx, zy; VRender.ZoomAt(zc, 0.5, out zs, out zx, out zy); double zright = zx + 0.5 / zs, zleft = zx - 0.5 / zs;
+                check(Math.Abs(zright - 1) < 0.01 && zleft > 0.2, "zooming in on the right grows out from the right edge (halfway: x " + zleft.ToString("0.00") + " to " + zright.ToString("0.00") + ")");
+            }
+            {
+                // "Set as the default": a new box and a new slide-in callout start from the saved look; going back restores the built-in one
+                double bt = bx.Thickness, bs = bx.Spin; int bc = bx.Color; double cs = sc.FontSize, cts = sc.TypeSpeed; int cf = sc.Fill;
+                bx.Thickness = 7; bx.Spin = 1.5; bx.DrawTime = 0.8; bx.Color = Color.FromArgb(10, 120, 200).ToArgb(); sc.FontSize = 51; sc.Fill = Color.FromArgb(20, 90, 40).ToArgb(); sc.TypeSpeed = 33;
+                VDefaults.Save(bx, p); VDefaults.Save(sc, p);
+                var nb = f.NewAnnotationForTest(VKind.Box, 0); var ns = f.NewAnnotationForTest(VKind.SlideCallout, 0);
+                check(nb.Thickness == 7 && nb.Spin == 1.5 && nb.DrawTime == 0.8 && nb.Color == bx.Color && ns.FontSize == 51 && ns.Fill == sc.Fill && ns.TypeSpeed == 33, "a new box and a new slide-in callout start from the look set as their default");
+                Settings.Save(); Settings.AnnoDefaults.Clear(); Settings.Load();
+                check(Settings.AnnoDefaults.ContainsKey(VKind.Box) && Settings.AnnoDefaults.ContainsKey(VKind.SlideCallout) && f.NewAnnotationForTest(VKind.Box, 0).Spin == 1.5, "and the default is kept in the settings file");
+                VDefaults.Reset(VKind.Box); VDefaults.Reset(VKind.SlideCallout);
+                var nb2 = f.NewAnnotationForTest(VKind.Box, 0);
+                check(nb2.Spin == 0.85 && nb2.DrawTime == 0.5 && !VDefaults.Has(VKind.Box) && !VDefaults.Has(VKind.SlideCallout), "going back to the built-in look restores it");
+                bx.Thickness = bt; bx.Spin = bs; bx.DrawTime = 0.5; bx.Color = bc; sc.FontSize = cs; sc.Fill = cf; sc.TypeSpeed = cts;
+            }
+            { double so = sc.Opacity; sc.Opacity = 0; using (var bfo = annoAt(bx.End - 0.05)) check(count(bfo, isBox, boxR) < boxPx[1] / 3, "and fades out at its end"); sc.Opacity = so; }
             // after it is drawn its dots keep moving: two moments a little apart differ; with Spin 0 they do not
             Func<double, string> boxDots = delegate(double t) { using (var b = annoAt(t)) { var sb = new System.Text.StringBuilder(); for (int y = boxR.Top; y < boxR.Bottom; y += 1) for (int x = boxR.Left; x < boxR.Right; x += 1) if (isBox(b.GetPixel(x, y))) sb.Append(x).Append(',').Append(y).Append(';'); return sb.ToString(); } };
             double after = bx.Start + bx.DrawTime + 0.4; string d1 = boxDots(after), d2 = boxDots(after + 0.15); bx.Spin = 0; string d3 = boxDots(after), d4 = boxDots(after + 0.15); bx.Spin = 3;
@@ -788,6 +827,12 @@ namespace SnapLite
             using (var b = annoAt(after)) b.Save(Path.Combine(outDir, "vs-8-box-moving-a.png"), ImageFormat.Png); using (var b = annoAt(after + 0.15)) b.Save(Path.Combine(outDir, "vs-8-box-moving-b.png"), ImageFormat.Png);
             // drawing on the canvas: a box by dragging, a callout by clicking, an annotation dropped from the panel
             f.RestoreForTest(); pump(300); var cvs = f.CanvasForTest; int before = p.AllClips.Count(); double tNow = Math.Min(2.0, clip.Length / 3); f.SeekForTest(tNow); pump(200);
+            {
+                // zooming the canvas (Ctrl + the wheel, or a pinch) keeps the point under the pointer where it is
+                cvs.Zoom = 0; cvs.Pan = PointF.Empty; var anc = new Point(cvs.Width / 2, cvs.Height / 2); cvs.ZoomTo(anc, 1f); var z1 = cvs.ScreenOf(new PointF(300, 200)); cvs.ZoomTo(anc, 2f); var z2 = cvs.ScreenOf(new PointF(300, 200));
+                check(Math.Abs(cvs.CurrentK - 2f) < 0.01f && Math.Abs(z2.X - (anc.X + (z1.X - anc.X) * 2)) < 3 && Math.Abs(z2.Y - (anc.Y + (z1.Y - anc.Y) * 2)) < 3, "zooming the canvas keeps the point under the pointer in place (" + cvs.CurrentK.ToString("0.00") + "x; canvas " + cvs.Width + "x" + cvs.Height + ", at " + anc + ", " + z1 + " -> " + z2 + ")");
+                cvs.Zoom = 0; cvs.Pan = PointF.Empty; cvs.Invalidate(); pump(100);
+            }
             f.CanvasToolForTest(VKind.Box); var pa = cvs.ScreenOf(new PointF(300, 200)); var pb = cvs.ScreenOf(new PointF(700, 450));
             cvs.SimDown(pa); cvs.SimMove(new Point((pa.X + pb.X) / 2, (pa.Y + pb.Y) / 2)); cvs.SimMove(pb); cvs.SimUp(pb); pump(200);
             var drawn = p.AllClips.LastOrDefault(c => c.Kind == VKind.Box && Math.Abs(c.Start - tNow) < 0.01);
@@ -799,7 +844,7 @@ namespace SnapLite
             pump(300); var ed = cvs.EditorForTest; check(ed != null && placed != null && ed.Clip == placed, "placing a callout opens it for typing on the canvas");
             if (ed != null && placed != null)
             {
-                var rb = ed.BoxForTest; int bi = rb.Text.IndexOf("text"); rb.Select(bi, 4); ed.BoldForTest(); rb.Select(rb.TextLength, 0); rb.SelectedText = " and more"; pump(300);
+                var rb = ed.BoxForTest; rb.Text = "Heading" + (char)10 + CoType.Bullet + "Your text here"; pump(100); int bi = rb.Text.IndexOf("text"); rb.Select(bi, 4); ed.BoldForTest(); rb.Select(rb.TextLength, 0); rb.SelectedText = " and more"; pump(300);
                 using (var b = ShotUp(f)) b.Save(Path.Combine(outDir, "vs-6-typing.png"), ImageFormat.Png);
                 cvs.EndEdit(true); pump(200);
                 check(placed.Runs != null && placed.Runs.Count >= 3 && (placed.Runs[0].Bold || placed.Runs[0].Font == CoType.Title) && placed.Runs[0].Scale > 1.2 && placed.Runs.Any(r => r.Text == "text" && r.Bold && r.Scale == 1) && placed.Text.EndsWith("and more"),

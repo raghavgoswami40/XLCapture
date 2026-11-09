@@ -18,7 +18,7 @@ namespace SnapLite
     {
         public const string Media = "media", Image = "image", Callout = "callout", Text = "text", Arrow = "arrow", Rect = "rect", Ellipse = "ellipse",
             Highlight = "highlight", Blur = "blur", Spotlight = "spotlight", Keystroke = "keystroke",
-            Box = "box", SlideCallout = "slidecallout";      // the custom ones: a dotted box that draws itself, a callout that slides in from the right and types itself
+            Box = "box", SlideCallout = "slidecallout";      // the custom ones: a dashed box that fades in and out while its dashes keep moving round it, a callout that slides in from the right and types itself
         // these two carry their own way in and out, so they take no transition
         public static bool Animates(string k) { return k == Box || k == SlideCallout; }
         public static bool IsAnnotation(string k) { return k != Media && k != Image; }
@@ -34,6 +34,62 @@ namespace SnapLite
         }
     }
 
+    // The look a person has set as the default for the custom Box and Slide-in callout: every new one starts from it (kept in the settings file).
+    // Sizes are kept as fractions of the project's width or height, so a default set in one video suits a video of another size.
+    static class VDefaults
+    {
+        static string F(double v) { return v.ToString("R", System.Globalization.CultureInfo.InvariantCulture); }
+        static double N(string s, double dflt) { double d; return double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d) ? d : dflt; }
+        public static bool Has(string kind) { return Settings.AnnoDefaults.ContainsKey(kind); }
+        public static string Capture(VClip c, VProject p)
+        {
+            double w = Math.Max(1, p.Width), h = Math.Max(1, p.Height); var l = new List<string>();
+            Action<string, string> add = (k, v) => l.Add(k + "=" + v);
+            add("op", F(c.Opacity));
+            if (c.Kind == VKind.Box)
+            {
+                add("color", c.Color.ToString()); add("thick", F(c.Thickness / w)); add("draw", F(c.DrawTime)); add("spin", F(c.Spin)); add("len", F(c.Length));
+                add("w", F(c.W / w)); add("h", F(c.H / h)); add("x", F(c.X / w)); add("y", F(c.Y / h));
+            }
+            else if (c.Kind == VKind.SlideCallout)
+            {
+                add("font", Uri.EscapeDataString(c.FontName ?? "")); add("size", F(c.FontSize / w)); add("bold", c.Bold ? "1" : "0"); add("fill", c.Fill.ToString()); add("tcolor", c.TextColor.ToString());
+                add("center", c.TextCenter ? "1" : "0"); add("cow", F(c.CoW / w)); add("coh", F(c.CoH / h)); add("type", F(c.TypeSpeed)); add("slide", F(c.SlideTime)); add("y", F(c.Y / h));
+            }
+            return string.Join(";", l);
+        }
+        public static void Save(VClip c, VProject p) { Settings.AnnoDefaults[c.Kind] = Capture(c, p); Settings.Save(); }
+        public static void Reset(string kind) { Settings.AnnoDefaults.Remove(kind); Settings.Save(); }
+        public static void Apply(VClip c, VProject p)
+        {
+            string s; if (!Settings.AnnoDefaults.TryGetValue(c.Kind, out s)) return;
+            var d = new Dictionary<string, string>(); foreach (var kv in s.Split(';')) { int i = kv.IndexOf('='); if (i > 0) d[kv.Substring(0, i)] = kv.Substring(i + 1); }
+            Func<string, double, double> g = (k, dflt) => { string v; return d.TryGetValue(k, out v) ? N(v, dflt) : dflt; };
+            Func<string, int, int> gi = (k, dflt) => { string v; int r; return d.TryGetValue(k, out v) && int.TryParse(v, out r) ? r : dflt; };
+            double w = p.Width, h = p.Height; c.Opacity = Math.Max(0, Math.Min(1, g("op", c.Opacity)));
+            if (c.Kind == VKind.Box)
+            {
+                c.Color = gi("color", c.Color); c.Thickness = Math.Max(1, Math.Min(80, g("thick", c.Thickness / w) * w)); c.DrawTime = Math.Max(0, Math.Min(10, g("draw", c.DrawTime))); c.Spin = Math.Max(0, Math.Min(5, g("spin", c.Spin)));
+                c.Length = Math.Max(0.1, g("len", c.Length)); c.W = Math.Max(10, g("w", c.W / w) * w); c.H = Math.Max(10, g("h", c.H / h) * h); c.X = g("x", c.X / w) * w; c.Y = g("y", c.Y / h) * h;
+            }
+            else if (c.Kind == VKind.SlideCallout)
+            {
+                string f; if (d.TryGetValue("font", out f)) { f = Uri.UnescapeDataString(f); if (f.Length > 0) c.FontName = f; }
+                c.FontSize = Math.Max(8, Math.Min(400, g("size", c.FontSize / w) * w)); c.Bold = gi("bold", c.Bold ? 1 : 0) == 1; c.Fill = gi("fill", c.Fill); c.TextColor = gi("tcolor", c.TextColor);
+                c.TextCenter = gi("center", c.TextCenter ? 1 : 0) == 1; c.CoW = Math.Max(0, g("cow", c.CoW / w) * w); c.CoH = Math.Max(0, g("coh", c.CoH / h) * h);
+                c.TypeSpeed = Math.Max(0, Math.Min(200, g("type", c.TypeSpeed))); c.SlideTime = Math.Max(0, Math.Min(5, g("slide", c.SlideTime))); c.Y = g("y", c.Y / h) * h;
+            }
+        }
+    }
+
+    // a box's animation (the Box annotation): from At (seconds into the clip) it moves and resizes over Len seconds from where the one before it left it to this
+    // rectangle (X, Y: its centre from the canvas centre; W, H), and holds there until the next one
+    class VMove
+    {
+        public double At, Len = 0.7, X, Y, W, H; public string Ease = VEase.Default;
+        public double End { get { return At + Len; } }
+        public VMove Copy() { return (VMove)MemberwiseClone(); }
+    }
     // a zoom-and-pan animation on a clip, as in Camtasia: from At (seconds into the clip) it moves over Len seconds from where the one before it left the picture
     // to Scale, centred on Cx, Cy (0..1 of the picture), and holds there until the next one. Ease is Camtasia's interpolation code (eioe: exponential in-out, the default)
     class VZoom
@@ -143,10 +199,10 @@ namespace SnapLite
         public int Color = unchecked((int)0xFFD62B2B), Fill = unchecked((int)0xFFFFFFFF), TextColor = unchecked((int)0xFF1C1F22); public double Thickness = 8;
         // transitions (and an annotation's behaviour) at the start and the end: "", fade, slide-left, slide-right, slide-up, wipe, zoom, pop
         public string TransIn = "", TransOut = ""; public double TransInLen = VTrans.DefaultLen, TransOutLen = VTrans.DefaultLen; public bool TransInSpan, TransOutSpan;      // Span: across the cut to the clip touching that side
-        public List<VZoom> Zooms = new List<VZoom>();
+        public List<VZoom> Zooms = new List<VZoom>(); public List<VMove> Moves = new List<VMove>(); public bool TextCenter;      // Moves: a Box's animation; TextCenter: a slide-in callout's lines are centred
         // the custom annotations' own timing: how long a box takes to draw itself; how long a callout takes to slide, and how fast it types
-        public double DrawTime = 1.0, SlideTime = 0.5, TypeSpeed = 22;
-        public double Spin = 3;      // once a box has drawn itself, its dots keep moving round it clockwise, this many dots a second (0: they stay still)
+        public double DrawTime = 0.5, SlideTime = 0.5, TypeSpeed = 22;      // DrawTime: how long a box takes to fade in, and to fade out at its end
+        public double Spin = 0.85;      // once a box has drawn itself, its dashes keep moving round it counter-clockwise, this many dash lengths a second (0: they stay still)
         // the slide-in callout's text with its formatting (null: Text in one style), and its size set by hand (0: fitted to the text)
         public List<VRun> Runs; public double CoW, CoH;
         // effects
@@ -179,12 +235,13 @@ namespace SnapLite
             b.HoldStart = Math.Max(0, HoldStart - cut); b.HoldEnd = Math.Max(0, HoldEnd - holdEndA); b.In = In + playA * Speed; b.Start = Start + cut; b.Length = Length - cut;
             HoldStart = Math.Min(HoldStart, cut); HoldEnd = holdEndA; Length = cut;
             b.Zooms = Zooms.Where(z => z.At >= cut).Select(z => { var y = z.Copy(); y.At -= cut; return y; }).ToList(); Zooms = Zooms.Where(z => z.At < cut).ToList();
+            b.Moves = Moves.Where(m => m.At >= cut).Select(m => { var y = m.Copy(); y.At -= cut; return y; }).ToList(); Moves = Moves.Where(m => m.At < cut).ToList();
             TransOut = ""; TransOutSpan = false; b.TransIn = ""; b.TransInSpan = false; FadeOut = 0; b.FadeIn = 0;
             return b;
         }
         public double End { get { return Start + Length; } }
         public bool HasMedia { get { return Kind == VKind.Media || Kind == VKind.Image; } }
-        public VClip Copy() { var c = (VClip)MemberwiseClone(); c.Zooms = Zooms.Select(z => z.Copy()).ToList(); if (Runs != null) c.Runs = Runs.Select(r => r.Copy()).ToList(); return c; }
+        public VClip Copy() { var c = (VClip)MemberwiseClone(); c.Zooms = Zooms.Select(z => z.Copy()).ToList(); c.Moves = Moves == null ? new List<VMove>() : Moves.Select(m => m.Copy()).ToList(); if (Runs != null) c.Runs = Runs.Select(r => r.Copy()).ToList(); return c; }
         public string Label { get { return Kind == VKind.Media || Kind == VKind.Image ? Path.GetFileNameWithoutExtension(File ?? "") : (Text.Length > 0 ? Text.Replace("\n", " ") : VKind.Name(Kind)); } }
     }
 
@@ -290,7 +347,7 @@ namespace SnapLite
 
     class VProject
     {
-        public int Width = 1920, Height = 1080, Fps = 30; public int Background = unchecked((int)0xFF000000);
+        public int Width = 1920, Height = 1080, Fps = 30; public int Background = unchecked((int)0xFFFFFFFF);      // the canvas behind everything: white to begin with
         public List<VTrack> Tracks = new List<VTrack>();      // Tracks[0] is the bottom one: higher tracks are drawn over lower ones
         public List<string> Media = new List<string>();      // the media bin
         [ScriptIgnore] public string Path;
@@ -304,7 +361,7 @@ namespace SnapLite
         {
             var p = Json().Deserialize<VProject>(s) ?? new VProject();
             if (p.Tracks == null) p.Tracks = new List<VTrack>(); if (p.Media == null) p.Media = new List<string>();
-            foreach (var t in p.Tracks) { if (t.Clips == null) t.Clips = new List<VClip>(); foreach (var c in t.Clips) { if (c.Zooms == null) c.Zooms = new List<VZoom>(); if (c.Text == null) c.Text = ""; if (c.TransIn == null) c.TransIn = ""; if (c.TransOut == null) c.TransOut = ""; } }
+            foreach (var t in p.Tracks) { if (t.Clips == null) t.Clips = new List<VClip>(); foreach (var c in t.Clips) { if (c.Zooms == null) c.Zooms = new List<VZoom>(); if (c.Moves == null) c.Moves = new List<VMove>(); if (c.Text == null) c.Text = ""; if (c.TransIn == null) c.TransIn = ""; if (c.TransOut == null) c.TransOut = ""; } }
             p.Width = Math.Max(16, Math.Min(7680, p.Width)) & ~1; p.Height = Math.Max(16, Math.Min(4320, p.Height)) & ~1; p.Fps = Math.Max(5, Math.Min(60, p.Fps));
             return p;
         }
@@ -467,9 +524,9 @@ namespace SnapLite
         // the preview copy: at most 960 pixels wide (640 for long videos) and 15 pictures a second, as JPEG
         static void LoadFrames(MediaEntry m)
         {
-            int maxW = m.Info.Duration > 300 ? 640 : 960; double step = 1.0 / Math.Min(15, Math.Max(1, m.Info.Fps)), next = -1;
+            int maxW = m.Info.Duration > 300 ? 800 : 1280; double step = 1.0 / Math.Min(15, Math.Max(1, m.Info.Fps)), next = -1;
             var codec = ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid);
-            var ep = new EncoderParameters(1); ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 78L);
+            var ep = new EncoderParameters(1); ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 85L);
             using (var r = new VideoReader(m.Pic ?? m.Path, maxW))      // the reader makes the small pictures itself
             {
                 double k = Math.Min(1.0, maxW / (double)Math.Max(1, r.Width)); int w = Math.Max(2, (int)(r.Width * k)), h = Math.Max(2, (int)(r.Height * k)); int count = 0; double lastThumb = -1;
@@ -513,14 +570,19 @@ namespace SnapLite
         // the zoom-and-pan at local time t of a clip: scale and the centre shown (0..1)
         public static void ZoomAt(VClip c, double t, out double s, out double cx, out double cy)
         {
-            s = 1; cx = 0.5; cy = 0.5;
+            // Each zoom moves the visible window (its left and top edge, and its width as a fraction of the picture) in a straight line from where it was to
+            // where it ends. That is a true zoom about one fixed point: zooming in on something at the right edge keeps the right edge still and grows
+            // outwards from there at once, instead of zooming into the middle first and then sliding across.
+            double w = 1, l = 0, tp = 0;
             foreach (var z in c.Zooms.OrderBy(z => z.At))
             {
                 if (t < z.At) break;
                 double p = z.Len <= 0.01 ? 1 : VEase.At(z.Ease ?? VEase.Default, (t - z.At) / z.Len);
-                s += (z.Scale - s) * p; cx += (z.Cx - cx) * p; cy += (z.Cy - cy) * p;
+                double zs = Math.Max(1, z.Scale), w1 = 1 / zs, hf = w1 / 2, l1 = Math.Max(hf, Math.Min(1 - hf, z.Cx)) - hf, t1 = Math.Max(hf, Math.Min(1 - hf, z.Cy)) - hf;
+                w += (w1 - w) * p; l += (l1 - l) * p; tp += (t1 - tp) * p;
             }
-            s = Math.Max(1, s); double half = 0.5 / s; cx = Math.Max(half, Math.Min(1 - half, cx)); cy = Math.Max(half, Math.Min(1 - half, cy));
+            w = Math.Max(0.01, Math.Min(1, w)); s = 1 / w; double h2 = w / 2;
+            cx = Math.Max(h2, Math.Min(1 - h2, l + h2)); cy = Math.Max(h2, Math.Min(1 - h2, tp + h2));
         }
 
         // how far a clip's start and end transitions have got at timeline time t (1 = done / not started)
@@ -552,6 +614,29 @@ namespace SnapLite
             }
             float bw = (float)(c.W * c.Scale), bh = (float)(c.H * c.Scale);
             return new RectangleF((float)(p.Width / 2.0 + c.X - bw / 2), (float)(p.Height / 2.0 + c.Y - bh / 2), bw, bh);
+        }
+
+        // a Box with moves is somewhere else at each time; everything else sits where BoxOf says
+        public static RectangleF BoxAt(VProject p, VClip c, double t)
+        {
+            if (c.Kind != VKind.Box || c.Moves == null || c.Moves.Count == 0) return BoxOf(p, c);
+            double x = c.X, y = c.Y, w = c.W, h = c.H, tc = t - c.Start;
+            foreach (var m in c.Moves.OrderBy(m => m.At))
+            {
+                if (tc < m.At) break;
+                double k = m.Len <= 0.001 || tc >= m.At + m.Len ? 1 : VEase.At(m.Ease, (tc - m.At) / m.Len);
+                x += (m.X - x) * k; y += (m.Y - y) * k; w += (m.W - w) * k; h += (m.H - h) * k;
+                if (k < 1) break;
+            }
+            float bw = (float)(w * c.Scale), bh = (float)(h * c.Scale);
+            return new RectangleF((float)(p.Width / 2.0 + x - bw / 2), (float)(p.Height / 2.0 + y - bh / 2), bw, bh);
+        }
+        // the rectangle being edited at time t: the box itself before its first move, otherwise the last move that has started (its target)
+        public static int Governing(VClip c, double t) { int g = -1; if (c.Moves == null) return g; double tc = t - c.Start; for (int i = 0; i < c.Moves.Count; i++) if (tc >= c.Moves[i].At - 1e-6) g = i; return g; }
+        public static void SetBoxRect(VProject p, VClip c, double t, RectangleF r)
+        {
+            double cx = r.X + r.Width / 2 - p.Width / 2.0, cy = r.Y + r.Height / 2 - p.Height / 2.0, w = r.Width / Math.Max(0.01, c.Scale), h = r.Height / Math.Max(0.01, c.Scale); int g = Governing(c, t);
+            if (g < 0) { c.X = cx; c.Y = cy; c.W = w; c.H = h; } else { var m = c.Moves[g]; m.X = cx; m.Y = cy; m.W = w; m.H = h; }
         }
 
         // frames(clip, source time) gives the clip's picture at that time (owned by the caller of Render's provider; not disposed here)
@@ -590,7 +675,7 @@ namespace SnapLite
             // across a cut, the clip coming in does the transition (from the cut less half its length) over the one going out, which stays as it is
             bool spanIn = VTrans.SpansIn(p, c), spanOut = VTrans.SpansOut(p, c);
             double ip = spanIn ? Math.Max(0, Math.Min(1, (t - (c.Start - c.TransInLen / 2)) / c.TransInLen)) : InP(c, t), op = spanOut ? 1 : OutP(c, t); double alpha = c.Opacity; float dx = 0, dy = 0; double sc = 1; RectangleF? wipe = null;
-            var box = BoxOf(p, c);
+            var box = BoxAt(p, c, t);
             Action<string, double> apply = delegate(string kind, double prog)
             {
                 double e = Ease(prog);
@@ -736,8 +821,8 @@ namespace SnapLite
 
         // ---- the slide-in callout's text, wrapped to at most 40% of the canvas width
         public class CoSeg { public string Text; public VRun Style; public float X, W, Ascent; public int Start; }
-        public class CoLine { public float Y, H, Base; public List<CoSeg> Segs = new List<CoSeg>(); }
-        public class CoLayout { public float Px, Pad, W, H; public List<CoLine> Lines; public int Total; }
+        public class CoLine { public float Y, H, Base, W; public List<CoSeg> Segs = new List<CoSeg>(); }
+        public class CoLayout { public float Px, Pad, PadX, W, H; public List<CoLine> Lines; public int Total; }
         public static List<VRun> RunsOf(VClip c) { return c.Runs != null && c.Runs.Count > 0 ? c.Runs : new List<VRun> { new VRun { Text = c.Text ?? "", Bold = c.Bold } }; }
         public static string PlainOf(List<VRun> runs) { return string.Concat(runs.Select(r => r.Text)); }
         public static Font RunFont(VClip c, VRun r, float k = 1)
@@ -755,12 +840,12 @@ namespace SnapLite
         public static CoLayout CalloutLayout(VProject p, VClip c)
         {
             var runs = RunsOf(c); float px = (float)Math.Max(6, c.FontSize);
-            string key = string.Join("\u0001", runs.Select(r => r.Text + "\u0002" + r.Bold + r.Italic + r.Underline + r.Scale + "|" + r.Color + "|" + r.Font)) + "|" + px + "|" + p.Width + "|" + c.FontName + "|" + c.CoW + "|" + c.CoH;
+            string key = string.Join("\u0001", runs.Select(r => r.Text + "\u0002" + r.Bold + r.Italic + r.Underline + r.Scale + "|" + r.Color + "|" + r.Font)) + "|" + px + "|" + p.Width + "|" + c.FontName + "|" + c.CoW + "|" + c.CoH + "|" + c.TextCenter;
             lock (coCache)
             {
                 CoLayout L; if (coCache.TryGetValue(key, out L)) return L;
                 if (coCache.Count > 400) coCache.Clear();
-                float pad = px * 0.7f, maxW = (float)(c.CoW > 0 ? c.CoW : p.Width * 0.4) - 2 * pad;
+                float pad = px * 0.7f, padX = c.TextCenter && c.CoW > 0 ? (float)(c.CoW * 0.115) : pad, maxW = (float)(c.CoW > 0 ? c.CoW : p.Width * 0.4) - 2 * padX;      // centred text keeps about a nineth of the width clear each side, as in the example
                 var lines = new List<CoLine>(); var line = new CoLine(); float x = 0, mw = 0; int chars = 0; bool wrapped = false;
                 var lineFonts = new List<Font>(); Font baseFont = RunFont(c, new VRun());
                 Action endLine = delegate
@@ -769,7 +854,7 @@ namespace SnapLite
                     foreach (var f in lineFonts) { asc = Math.Max(asc, AscentOf(f)); desc = Math.Max(desc, DescentOf(f)); }
                     if (lineFonts.Count == 0) { asc = AscentOf(baseFont); desc = DescentOf(baseFont); }
                     float size = lineFonts.Count == 0 ? baseFont.Size : lineFonts.Max(f => f.Size);
-                    line.H = size * 1.3f; line.Base = (line.H - (asc + desc)) / 2 + asc; mw = Math.Max(mw, x);
+                    line.H = size * 1.3f; line.Base = (line.H - (asc + desc)) / 2 + asc; line.W = x; mw = Math.Max(mw, x);
                     lines.Add(line); line = new CoLine(); x = 0; lineFonts.Clear();
                 };
                 var made = new List<Font>();
@@ -800,14 +885,15 @@ namespace SnapLite
                     endLine();
                 }
                 finally { foreach (var f in made) f.Dispose(); baseFont.Dispose(); }
-                float y = pad; foreach (var ln in lines) { ln.Y = y; y += ln.H; }
-                float w0 = (float)(c.CoW > 0 ? c.CoW : Math.Ceiling(Math.Max(px * 3, mw + 2 * pad))), h0 = (float)Math.Max(c.CoH, Math.Ceiling(y + pad));
-                L = new CoLayout { Px = px, Pad = pad, Lines = lines, W = w0, H = h0, Total = chars };
+                float block = lines.Sum(ln => ln.H), padV = c.TextCenter ? px * 0.9f : pad;
+                float w0 = (float)(c.CoW > 0 ? c.CoW : Math.Ceiling(Math.Max(px * 3, mw + 2 * padX))), h0 = (float)Math.Max(c.CoH, Math.Ceiling(block + 2 * padV));
+                float y = c.TextCenter ? (h0 - block) / 2 : pad; foreach (var ln in lines) { ln.Y = y; y += ln.H; }
+                L = new CoLayout { Px = px, Pad = pad, PadX = padX, Lines = lines, W = w0, H = h0, Total = chars };
                 coCache[key] = L; return L;
             }
         }
         // how long a slide-in callout needs: in, typing, two seconds to read, out
-        public static double CalloutLength(VProject p, VClip c) { return Math.Max(4, c.SlideTime * 2 + (c.TypeSpeed > 0 ? CalloutLayout(p, c).Total / c.TypeSpeed : 0) + 2); }
+        public static double CalloutLength(VProject p, VClip c) { return Math.Max(4, c.SlideTime + (c.TypeSpeed > 0 ? CalloutLayout(p, c).Total / c.TypeSpeed : 0) + 4.2); }
 
         static void DrawAnnotation(Graphics g, Bitmap target, float k, VProject p, VClip c, RectangleF r, double alpha, RectangleF box, float dx, float dy, double t)
         {
@@ -816,63 +902,60 @@ namespace SnapLite
             {
                 case VKind.Box:
                 {
-                    // a line of round dots that runs clockwise round the box from its top-left corner, then stays
-                    double prog = c.DrawTime <= 0.01 ? 1 : Math.Max(0, Math.Min(1, (t - c.Start) / c.DrawTime)); if (prog <= 0) break;
-                    using (var pen = new Pen(A(c.Color, alpha), th) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round, DashCap = DashCap.Round })
+                    // a dashed line with rounded corners (as in the example video: dashes 4 line widths long with 2.75 between, corners about 4 line widths round, flat ends).
+                    // It fades in where it is, its dashes move round it counter-clockwise from the moment it appears, and it fades out at its end.
+                    double fin = c.DrawTime <= 0.01 ? 1 : Math.Max(0, Math.Min(1, (t - c.Start) / c.DrawTime)), fout = c.DrawTime <= 0.01 ? 1 : Math.Max(0, Math.Min(1, (c.End - t) / c.DrawTime));
+                    double fa = alpha * Math.Min(fin, fout); if (fa <= 0.003) break;
+                    float rad = Math.Max(0, Math.Min(th * 3.9f, Math.Min(r.Width, r.Height) / 2 - th));
+                    using (var path = new GraphicsPath())
                     {
-                        pen.DashPattern = new[] { 0.001f, 2.2f };
-                        if (prog >= 1)
+                        if (rad < 1) path.AddRectangle(r);
+                        else
                         {
-                            // drawn: the dots keep marching round clockwise until the box ends (a rectangle is drawn clockwise from its top-left corner,
-                            // so a negative offset moves the dots forward along it; the offset is in line widths, one dot every 2.2)
-                            if (c.Spin > 0) pen.DashOffset = (float)(-((t - c.Start - c.DrawTime) * c.Spin * 2.2) % 2.2);
-                            g.DrawRectangle(pen, r.X, r.Y, r.Width, r.Height); break;
+                            float d = rad * 2; path.AddLine(r.Left + rad, r.Top, r.Right - rad, r.Top); path.AddArc(r.Right - d, r.Top, d, d, 270, 90); path.AddLine(r.Right, r.Top + rad, r.Right, r.Bottom - rad);
+                            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); path.AddLine(r.Right - rad, r.Bottom, r.Left + rad, r.Bottom); path.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
+                            path.AddLine(r.Left, r.Bottom - rad, r.Left, r.Top + rad); path.AddArc(r.Left, r.Top, d, d, 180, 90); path.CloseFigure();
                         }
-                        double e = 0.5 - Math.Cos(Math.PI * prog) / 2, left = e * 2 * (r.Width + r.Height);
-                        var pts = new[] { new PointF(r.Left, r.Top), new PointF(r.Right, r.Top), new PointF(r.Right, r.Bottom), new PointF(r.Left, r.Bottom), new PointF(r.Left, r.Top) };
-                        var path = new List<PointF> { pts[0] };
-                        for (int i = 1; i < 5 && left > 0; i++)
+                        using (var pen = new Pen(A(c.Color, fa), th) { LineJoin = LineJoin.Round, DashCap = DashCap.Flat })
                         {
-                            float sl = (float)Math.Sqrt(Math.Pow(pts[i].X - pts[i - 1].X, 2) + Math.Pow(pts[i].Y - pts[i - 1].Y, 2)); float f = (float)Math.Min(1, left / Math.Max(0.001, sl));
-                            path.Add(new PointF(pts[i - 1].X + (pts[i].X - pts[i - 1].X) * f, pts[i - 1].Y + (pts[i].Y - pts[i - 1].Y) * f)); left -= sl;
+                            const float dash = 4.05f, gap = 2.75f; pen.DashPattern = new[] { dash, gap };
+                            if (c.Spin > 0) pen.DashOffset = (float)(((t - c.Start) * c.Spin * (dash + gap)) % (dash + gap));
+                            g.DrawPath(pen, path);
                         }
-                        if (path.Count > 1) g.DrawLines(pen, path.ToArray());
                     }
                     break;
                 }
                 case VKind.SlideCallout:
                 {
-                    // slides in from the right edge, types its text with a caret, slides back out at its end
+                    // slides in from the right edge (fading in as it comes), types its text fast at first and settling, and fades away where it is at its end
                     var L = CalloutLayout(p, c);
-                    double inP = c.SlideTime <= 0.01 ? 1 : Math.Max(0, Math.Min(1, (t - c.Start) / c.SlideTime)), outP = c.SlideTime <= 0.01 ? 1 : Math.Max(0, Math.Min(1, (c.End - t) / c.SlideTime));
-                    double m = Math.Min(inP, outP); float off = (float)((1 - (1 - Math.Pow(1 - m, 3))) * L.W); if (off >= L.W) break;
-                    int n = c.TypeSpeed <= 0 ? L.Total : (int)Math.Max(0, Math.Min(L.Total, Math.Floor((t - c.Start - c.SlideTime) * c.TypeSpeed)));
-                    float x = r.X + off, y = r.Y, rad = L.Px * 0.35f;
-                    using (var path = new GraphicsPath())
-                    {
-                        path.AddLine(x + rad, y, x + L.W + 2, y); path.AddLine(x + L.W + 2, y, x + L.W + 2, y + L.H); path.AddLine(x + L.W + 2, y + L.H, x + rad, y + L.H);
-                        path.AddArc(x, y + L.H - rad * 2, rad * 2, rad * 2, 90, 90); path.AddArc(x, y, rad * 2, rad * 2, 180, 90); path.CloseFigure();
-                        using (var b = new SolidBrush(A(c.Fill, alpha))) g.FillPath(b, path);
-                    }
+                    double inP = c.SlideTime <= 0.01 ? 1 : Math.Max(0, Math.Min(1, (t - c.Start) / c.SlideTime)); if (inP <= 0) break;
+                    double ein = 1 - Math.Pow(1 - inP, 4), outA = c.SlideTime <= 0.01 ? 1 : Math.Max(0, Math.Min(1, (c.End - t) / 0.2));
+                    double a = alpha * Math.Min(1, ein * 3.4) * outA; if (a <= 0.003) break;
+                    float off = (float)((1 - ein) * L.W);
+                    double typeDur = c.TypeSpeed > 0 ? L.Total / c.TypeSpeed : 0, pp = typeDur <= 0 ? 1 : Math.Max(0, Math.Min(1, (t - c.Start - c.SlideTime * 0.5) / typeDur));
+                    double nf = L.Total * (1 - Math.Pow(1 - pp, 3)); int n = pp >= 1 ? L.Total : (int)Math.Floor(nf); double frac = pp >= 1 ? 0 : nf - n;      // the letter being typed comes in as it is typed
+                    float x = r.X + off, y = r.Y;
+                    using (var b = new SolidBrush(A(c.Fill, a))) g.FillRectangle(b, x, y, L.W + 2, L.H);
                     var fonts = new Dictionary<VRun, Font>();
                     try
                     {
                         using (var sf = Typo())
-                        {
-                            float tx = x + L.Pad; bool caretDone = n >= L.Total; float lastX = tx, lastTop = y + L.Pad, lastH = L.Px;
                             foreach (var ln in L.Lines)
                             {
+                                float lx = x + L.PadX + (c.TextCenter ? (L.W - 2 * L.PadX - ln.W) / 2 : 0);
                                 foreach (var sg in ln.Segs)
                                 {
-                                    int shown = Math.Max(0, Math.Min(sg.Text.Length, n - sg.Start)); if (shown <= 0 && sg.Start >= n) { if (!caretDone) break; continue; }
+                                    if (sg.Start > n) break;
+                                    int shown = Math.Max(0, Math.Min(sg.Text.Length, n - sg.Start)); bool part = frac > 0.001 && n >= sg.Start && n < sg.Start + sg.Text.Length;
+                                    if (shown <= 0 && !part) continue;
                                     Font f; if (!fonts.TryGetValue(sg.Style, out f)) { f = RunFont(c, sg.Style); fonts[sg.Style] = f; }
-                                    string sub = sg.Text.Substring(0, shown); float top = y + ln.Y + ln.Base - sg.Ascent;
-                                    using (var b = new SolidBrush(A(sg.Style.Color != 0 ? sg.Style.Color : c.TextColor, alpha))) g.DrawString(sub, f, b, tx + sg.X, top, sf);
-                                    lastX = tx + sg.X + (shown == sg.Text.Length ? sg.W : g.MeasureString(sub, f, int.MaxValue, sf).Width); lastTop = top; lastH = f.Size;
+                                    float top = y + ln.Y + ln.Base - sg.Ascent; int col = sg.Style.Color != 0 ? sg.Style.Color : c.TextColor;
+                                    string sub = sg.Text.Substring(0, shown);
+                                    if (shown > 0) using (var b = new SolidBrush(A(col, a))) g.DrawString(sub, f, b, lx + sg.X, top, sf);
+                                    if (part) { float w0 = shown > 0 ? g.MeasureString(sub, f, int.MaxValue, sf).Width : 0; using (var b = new SolidBrush(A(col, a * frac))) g.DrawString(sg.Text.Substring(shown, 1), f, b, lx + sg.X + w0, top, sf); }
                                 }
                             }
-                            if (!caretDone) using (var b = new SolidBrush(A(c.TextColor, alpha))) g.FillRectangle(b, lastX + 2, lastTop, Math.Max(2, L.Px * 0.06f), lastH * 1.05f);
-                        }
                     }
                     finally { foreach (var f in fonts.Values) f.Dispose(); }
                     break;
@@ -983,7 +1066,7 @@ namespace SnapLite
     class PreviewFrames : IDisposable
     {
         // local: a private copy for one playback thread (it owns its pictures, shares none, and lets go of the old ones at once)
-        readonly bool local; readonly int keep; public PreviewFrames(bool local = false) { this.local = local; keep = local ? 16 : 40; }      // 40 is about 80 MB of 960-wide pictures
+        readonly bool local; readonly int keep; public PreviewFrames(bool local = false) { this.local = local; keep = local ? 12 : 28; }      // 28 is about 100 MB of 1280-wide pictures
         readonly Dictionary<string, Bitmap> cache = new Dictionary<string, Bitmap>(); readonly LinkedList<string> order = new LinkedList<string>(); readonly Dictionary<string, Bitmap> pictures = new Dictionary<string, Bitmap>();
         public Bitmap Get(VClip c, double src)
         {
@@ -994,6 +1077,7 @@ namespace SnapLite
                 Bitmap pic; if (!pictures.TryGetValue(c.File, out pic) && m.Picture != null) { lock (m) pic = new Bitmap(m.Picture); pictures[c.File] = pic; }
                 return pic;
             }
+            if (WantSharp && !local) { var sb = Sharp(c, src, m); if (sb != null) return sb; }      // paused: the picture at its own size, when it is ready
             int i = m.FrameIndex(src); if (i < 0) return null;
             string key = (m.Pic ?? c.File) + "|" + i; Bitmap b;      // by the file the pictures come from: the copy without the pointer replaces the video once it is ready
             if (cache.TryGetValue(key, out b)) { order.Remove(key); order.AddFirst(key); return b; }
@@ -1003,8 +1087,41 @@ namespace SnapLite
             while (order.Count > keep) { var old = order.Last.Value; order.RemoveLast(); var ob = cache[old]; cache.Remove(old); if (local) ob.Dispose(); else retired.Add(ob); }
             return b;
         }
+        // Paused (and not dragging): the exact picture from the video itself, as big as the screen needs (up to 2560 wide), not the small copy that playing uses.
+        // It is decoded on another thread; until it is ready the small one is shown, and Refresh asks for another paint.
+        public bool WantSharp; public Action Refresh;
+        readonly Dictionary<string, Bitmap> sharp = new Dictionary<string, Bitmap>(); readonly LinkedList<string> sharpOrder = new LinkedList<string>(); readonly HashSet<string> sharpPending = new HashSet<string>();
+        Bitmap Sharp(VClip c, double src, MediaEntry m)
+        {
+            if (m.Info == null || m.Info.Width <= 0 || m.Info.Width <= 1300) return null;      // its own size is already what the small copy is
+            string file = m.Pic ?? c.File, key = file + "|s|" + (long)Math.Round(src * Math.Max(1, m.Info.Fps)); Bitmap b;
+            lock (sharp) { if (sharp.TryGetValue(key, out b)) { sharpOrder.Remove(key); sharpOrder.AddFirst(key); return b; } if (!sharpPending.Add(key)) return null; }
+            int w = Math.Min(m.Info.Width, 2560);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                Bitmap made = null;
+                try { using (var r = new VideoReader(file, w)) { r.Seek(src); using (var raw = r.Next()) if (raw != null) made = Premultiplied(raw); } } catch { }
+                lock (sharp)
+                {
+                    sharpPending.Remove(key);
+                    if (made != null)
+                    {
+                        sharp[key] = made; sharpOrder.AddFirst(key);
+                        while (sharpOrder.Count > 6) { var old = sharpOrder.Last.Value; sharpOrder.RemoveLast(); retired.Add(sharp[old]); sharp.Remove(old); }
+                    }
+                }
+                if (made != null) { var rf = Refresh; if (rf != null) rf(); }
+            });
+            return null;
+        }
+        public static Bitmap Premultiplied(Bitmap src)
+        {
+            var o = new Bitmap(src.Width, src.Height, PixelFormat.Format32bppPArgb);
+            using (var g = Graphics.FromImage(o)) { g.CompositingMode = CompositingMode.SourceCopy; g.InterpolationMode = InterpolationMode.NearestNeighbor; g.DrawImage(src, 0, 0, src.Width, src.Height); }
+            return o;
+        }
         readonly List<Bitmap> retired = new List<Bitmap>();
-        public void AfterPaint() { foreach (var b in retired) b.Dispose(); retired.Clear(); }
+        public void AfterPaint() { lock (sharp) { foreach (var b in retired) b.Dispose(); retired.Clear(); } }
         // a JPEG as a premultiplied 32-bit bitmap: GDI+ draws these several times faster than any other format
         public static Bitmap Premultiplied(byte[] jpeg)
         {
@@ -1016,7 +1133,7 @@ namespace SnapLite
             }
         }
         public void Trim(VProject p) { }      // the cache keeps pictures by file and frame, so clips that went need nothing done
-        public void Dispose() { foreach (var b in cache.Values) b.Dispose(); foreach (var b in pictures.Values) b.Dispose(); cache.Clear(); pictures.Clear(); order.Clear(); AfterPaint(); }
+        public void Dispose() { lock (sharp) { foreach (var b in sharp.Values) b.Dispose(); sharp.Clear(); sharpOrder.Clear(); } foreach (var b in cache.Values) b.Dispose(); foreach (var b in pictures.Values) b.Dispose(); cache.Clear(); pictures.Clear(); order.Clear(); AfterPaint(); }
     }
 
     // ------------------------------------------------------------------ the export: every picture at full size, read from the files in order

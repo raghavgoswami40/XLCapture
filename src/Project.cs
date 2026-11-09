@@ -43,6 +43,7 @@ namespace SnapLite
         public static bool AskDelete = true;
         public static bool DarkMode;      // the whole app in its dark theme
         public static string DefaultLookPreset = "";      // the appearance preset every new session recording starts with ("" = none)
+        public static Dictionary<string, string> AnnoDefaults = new Dictionary<string, string>();      // the video editor's own defaults for its Box and Slide-in callout, by kind (see VDefaults)
         public static List<string[]> ColorPresets = new List<string[]>();      // the user's own presets: name, box, number, text (html colours), and (newer ones) the font, its size and its weight             // ask before deleting a capture (the "don't ask again" box turns it off)
 
         public static string DevFile;      // the test builds keep their settings here, never in the person's own file
@@ -75,7 +76,7 @@ namespace SnapLite
                         case "vidhlcolor": try { VidHighlightColor = ColorTranslator.FromHtml(v); } catch { } break; case "vidclickcolor": try { VidClickColor = ColorTranslator.FromHtml(v); } catch { } break;
                         case "sesprocfile": SesProcFile = v; break; case "sesproccode": SesProcCode = v; break; case "sesproctitle": SesProcTitle = v; break; case "slidetemplate": SlideTemplate = v; break; case "slideexisting": SlideExisting = v; break;
                         case "sestarget": SesTarget = v; break; case "sesopen": SesOpenIn = v; break; case "sestyping": SesTyping = v == "1"; break; case "sesscroll": SesScroll = v == "1"; break;
-                        default: if (k.StartsWith("hk.")) Hotkeys[k.Substring(3)] = v; break;
+                        default: if (k.StartsWith("hk.")) Hotkeys[k.Substring(3)] = v; else if (k.StartsWith("annodef.") && v.Length > 0) AnnoDefaults[k.Substring(8)] = v; break;
                     }
                 }
             }
@@ -100,6 +101,7 @@ namespace SnapLite
                 sb.AppendLine("vidhl=" + (VidHighlight ? 1 : 0)); sb.AppendLine("vidclick=" + (VidClick ? 1 : 0)); sb.AppendLine("vidcam=" + (VidCamera ? 1 : 0)); sb.AppendLine("vidsys=" + (VidSysAudio ? 1 : 0));
                 sb.AppendLine("vidhlcolor=" + ColorTranslator.ToHtml(VidHighlightColor)); sb.AppendLine("vidclickcolor=" + ColorTranslator.ToHtml(VidClickColor));
                 foreach (var kv in Hotkeys) sb.AppendLine("hk." + kv.Key + "=" + kv.Value);
+                foreach (var kv in AnnoDefaults) sb.AppendLine("annodef." + kv.Key + "=" + kv.Value);
                 File.WriteAllText(FilePath, sb.ToString());
             }
             catch { }

@@ -69,6 +69,7 @@ namespace SnapLite
             if (args.Length >= 1 && args[0] == "--video-editor-test") return DevChecks.VideoEditorTest(args);
             if (args.Length >= 1 && args[0] == "--library-timing") return DevChecks.LibraryTiming(args);
             if (args.Length >= 1 && args[0] == "--video-studio-test") return DevChecks.VideoStudioTest(args);
+            if (args.Length >= 1 && args[0] == "--annotation-look") return DevChecks.AnnotationLook(args);
             if (args.Length >= 1 && args[0] == "--theme-shot") return DevChecks.ThemeShot(args);
             if (args.Length >= 1 && args[0] == "--stitch-test") return DevChecks.StitchTest(args);
             if (args.Length >= 1 && args[0] == "--proc-test") return DevChecks.ProcTest(args);
