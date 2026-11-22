@@ -382,7 +382,7 @@ namespace SnapLite
         // the pointer's pictures (newer recordings keep them, with a copy of the video without the pointer), and how XL-Capture drew the pointer while recording
         public class Shape { public Bitmap Pic; public int Hx, Hy; }
         public readonly Dictionary<int, Shape> Shapes = new Dictionary<int, Shape>();
-        public bool RecHighlight, RecClicks; public int RecHighlightColor = unchecked((int)0xFFFFD400), RecClickColor = unchecked((int)0xFFD62B2B); public float RecDpi = 1;
+        public bool RecHighlight, RecClicks; public int RecHighlightColor = unchecked((int)0xFFFFD400), RecClickColor = unchecked((int)0xFFD62B2B); public float RecDpi = 1, RecPtr = 1;      // RecPtr: how much larger than its picture the pointer was shown (the pointer size chosen in Windows)
         public static string FileFor(string video) { return video + ".cursor"; }
         // the copy without the pointer, in a hidden folder beside the video so it is not listed with the recordings
         public static string CleanFor(string video) { return Path.Combine(Path.GetDirectoryName(video) ?? "", ".xlcapture", Path.GetFileName(video) + ".clean.mp4"); }
@@ -405,7 +405,7 @@ namespace SnapLite
                     foreach (var kv in p.Skip(1)) { int eq = kv.IndexOf('='); if (eq < 0) continue; string k = kv.Substring(0, eq), v = kv.Substring(eq + 1); int iv; float fv;
                         if (k == "hl") ct.RecHighlight = v == "1"; else if (k == "cl") ct.RecClicks = v == "1";
                         else if (k == "hc" && int.TryParse(v, out iv)) ct.RecHighlightColor = iv; else if (k == "cc" && int.TryParse(v, out iv)) ct.RecClickColor = iv;
-                        else if (k == "dpi" && float.TryParse(v, System.Globalization.NumberStyles.Float, Inv, out fv)) ct.RecDpi = fv; }
+                        else if (k == "dpi" && float.TryParse(v, System.Globalization.NumberStyles.Float, Inv, out fv)) ct.RecDpi = fv; else if (k == "ptr" && float.TryParse(v, System.Globalization.NumberStyles.Float, Inv, out fv) && fv >= 0.25f && fv <= 6f) ct.RecPtr = fv; }
                     continue;
                 }
                 if (p.Length >= 4 && double.TryParse(p[0], System.Globalization.NumberStyles.Float, Inv, out t)
@@ -521,10 +521,12 @@ namespace SnapLite
             for (int i = 0; i < f.Length / 2; i++) { float a = Math.Max(Math.Abs(f[i * 2]), Math.Abs(f[i * 2 + 1])); int k = i / per; if (a > peaks[k]) peaks[k] = a; }
             m.Sound = s; m.Peaks = peaks;
         }
-        // the preview copy: at most 960 pixels wide (640 for long videos) and 15 pictures a second, as JPEG
+        // the preview copy: at most 1280 pixels wide (800 for long videos) and up to 30 pictures a second, as JPEG
         static void LoadFrames(MediaEntry m)
         {
-            int maxW = m.Info.Duration > 300 ? 800 : 1280; double step = 1.0 / Math.Min(15, Math.Max(1, m.Info.Fps)), next = -1;
+            int maxW = m.Info.Duration > 300 ? 800 : 1280;
+            // as many pictures a second as the video has, up to 30 (like a player), fewer for a long video so that the copies stay a reasonable size (about 150 MB at most)
+            double rate = Math.Min(Math.Min(30, Math.Max(1, m.Info.Fps)), Math.Max(15, 2500 / Math.Max(1.0, m.Info.Duration))), step = 1.0 / rate, next = -1;
             var codec = ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid);
             var ep = new EncoderParameters(1); ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 85L);
             using (var r = new VideoReader(m.Pic ?? m.Path, maxW))      // the reader makes the small pictures itself
@@ -771,7 +773,7 @@ namespace SnapLite
                     var sh = ct.ShapeAt(src);
                     if (sh != null)
                     {
-                        float k = px * (float)Math.Max(0.25, c.PointerSize); var dest = new RectangleF(q.X - sh.Hx * k, q.Y - sh.Hy * k, sh.Pic.Width * k, sh.Pic.Height * k);
+                        float k = px * ct.RecPtr * (float)Math.Max(0.25, c.PointerSize); var dest = new RectangleF(q.X - sh.Hx * k, q.Y - sh.Hy * k, sh.Pic.Width * k, sh.Pic.Height * k);
                         var im = g.InterpolationMode; g.InterpolationMode = k > 1.01f ? InterpolationMode.HighQualityBicubic : InterpolationMode.HighQualityBilinear;
                         using (var ia = new ImageAttributes()) { ia.SetWrapMode(WrapMode.TileFlipXY); if (alpha < 0.999) ia.SetColorMatrix(new ColorMatrix { Matrix33 = (float)alpha }); g.DrawImage(sh.Pic, ToPoints(dest), new RectangleF(0, 0, sh.Pic.Width, sh.Pic.Height), GraphicsUnit.Pixel, ia); }
                         g.InterpolationMode = im;
@@ -779,20 +781,19 @@ namespace SnapLite
                 }
                 if (hl)
                 {
-                    if (own) { float rad = 24 * dpi * px; var col = System.Drawing.Color.FromArgb(c.HighlightColor != 0 ? c.HighlightColor : ct.RecHighlightColor); using (var b = new SolidBrush(System.Drawing.Color.FromArgb((int)(120 * alpha), col))) g.FillEllipse(b, q.X - rad, q.Y - rad, rad * 2, rad * 2); }
+                    if (own) { float rad = 15 * dpi * px; var col = System.Drawing.Color.FromArgb(c.HighlightColor != 0 ? c.HighlightColor : ct.RecHighlightColor); using (var b = new SolidBrush(System.Drawing.Color.FromArgb((int)(120 * alpha), col))) g.FillEllipse(b, q.X - rad, q.Y - rad, rad * 2, rad * 2); }
                     else { float rad = 26 * unit; using (var b = new SolidBrush(System.Drawing.Color.FromArgb((int)(110 * alpha), 255, 230, 0))) g.FillEllipse(b, q.X - rad, q.Y - rad, rad * 2, rad * 2); }
                 }
             }
             if (!cl) return;
             if (own)
             {
-                // XL-Capture's click animation: a ring that opens out and fades over 0.55 s
-                const double anim = 0.55; var col = System.Drawing.Color.FromArgb(c.ClickColor != 0 ? c.ClickColor : ct.RecClickColor);
+                // XL-Capture's click animation, as in Snagit: a thin ring that opens slowly from the click and fades over about a second
+                const double anim = 1.0; var col = System.Drawing.Color.FromArgb(c.ClickColor != 0 ? c.ClickColor : ct.RecClickColor);
                 foreach (var ck in ct.Clicks(src - anim, src))
                 {
-                    double k = (src - ck.T) / anim, ease = 1 - (1 - k) * (1 - k); float rad = (float)(8 + 30 * ease) * dpi * px; int a = (int)(230 * (1 - k) * alpha); var q = map(new PointF(ck.X, ck.Y));
-                    using (var b = new SolidBrush(System.Drawing.Color.FromArgb(a / 4, col))) g.FillEllipse(b, q.X - rad, q.Y - rad, rad * 2, rad * 2);
-                    using (var pen = new Pen(System.Drawing.Color.FromArgb(a, col), 3 * dpi * px)) g.DrawEllipse(pen, q.X - rad, q.Y - rad, rad * 2, rad * 2);
+                    double k = (src - ck.T) / anim; float rad = (float)(1.6 + 19.2 * k) * dpi * px; int a = (int)(255 * 0.6 * (1 - Math.Pow(k, 1.5)) * alpha); var q = map(new PointF(ck.X, ck.Y));
+                    using (var pen = new Pen(System.Drawing.Color.FromArgb(a, col), Math.Max(1.2f, 1.6f * dpi * px))) g.DrawEllipse(pen, q.X - rad, q.Y - rad, rad * 2, rad * 2);
                 }
             }
             else

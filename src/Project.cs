@@ -1,4 +1,4 @@
-// .snapl project file (a zip): base.png, objects.bin, meta.txt, preview.png. Plus settings persistence.
+﻿// .snapl project file (a zip): base.png, objects.bin, meta.txt, preview.png. Plus settings persistence.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -43,6 +43,7 @@ namespace SnapLite
         public static bool AskDelete = true;
         public static bool DarkMode;      // the whole app in its dark theme
         public static string DefaultLookPreset = "";      // the appearance preset every new session recording starts with ("" = none)
+        public static string UpdateCheckedDay = "", UpdateSkip = "";      // the day XL-Capture last looked for a new version, and a version the person chose to skip
         public static Dictionary<string, string> AnnoDefaults = new Dictionary<string, string>();      // the video editor's own defaults for its Box and Slide-in callout, by kind (see VDefaults)
         public static List<string[]> ColorPresets = new List<string[]>();      // the user's own presets: name, box, number, text (html colours), and (newer ones) the font, its size and its weight             // ask before deleting a capture (the "don't ask again" box turns it off)
 
@@ -70,6 +71,7 @@ namespace SnapLite
                         case "vidcursor": VidCursor = v == "1"; break; case "mic": MicOn = v == "1"; break; case "qtheme": QuickTheme = v; break;
                         case "askdelete": AskDelete = v != "0"; break;
                         case "dark": DarkMode = v == "1"; break;
+                        case "updday": UpdateCheckedDay = v; break; case "updskip": UpdateSkip = v; break;
                         case "lookdefault": DefaultLookPreset = v; break;
                         case "cpreset": { var cp = v.Split('|'); if ((cp.Length == 4 || cp.Length == 7) && cp[0].Length > 0 && !ColorPresets.Any(x => x[0] == cp[0])) ColorPresets.Add(cp); } break;
                         case "vidhl": VidHighlight = v == "1"; break; case "vidclick": VidClick = v == "1"; break; case "vidcam": VidCamera = v == "1"; break; case "vidsys": VidSysAudio = v == "1"; break;
@@ -96,7 +98,7 @@ namespace SnapLite
                 sb.AppendLine("vidcursor=" + (VidCursor ? 1 : 0)); sb.AppendLine("mic=" + (MicOn ? 1 : 0)); sb.AppendLine("qtheme=" + QuickTheme);
                 sb.AppendLine("sestarget=" + SesTarget); sb.AppendLine("sesopen=" + SesOpenIn); sb.AppendLine("sestyping=" + (SesTyping ? 1 : 0)); sb.AppendLine("sesscroll=" + (SesScroll ? 1 : 0));
                 sb.AppendLine("sesprocfile=" + SesProcFile); sb.AppendLine("sesproccode=" + SesProcCode); sb.AppendLine("sesproctitle=" + SesProcTitle); sb.AppendLine("slidetemplate=" + SlideTemplate); sb.AppendLine("slideexisting=" + SlideExisting);
-                sb.AppendLine("askdelete=" + (AskDelete ? 1 : 0)); sb.AppendLine("dark=" + (DarkMode ? 1 : 0)); sb.AppendLine("lookdefault=" + DefaultLookPreset);
+                sb.AppendLine("updday=" + UpdateCheckedDay); sb.AppendLine("updskip=" + UpdateSkip); sb.AppendLine("askdelete=" + (AskDelete ? 1 : 0)); sb.AppendLine("dark=" + (DarkMode ? 1 : 0)); sb.AppendLine("lookdefault=" + DefaultLookPreset);
                 foreach (var cp in ColorPresets) sb.AppendLine("cpreset=" + string.Join("|", cp));
                 sb.AppendLine("vidhl=" + (VidHighlight ? 1 : 0)); sb.AppendLine("vidclick=" + (VidClick ? 1 : 0)); sb.AppendLine("vidcam=" + (VidCamera ? 1 : 0)); sb.AppendLine("vidsys=" + (VidSysAudio ? 1 : 0));
                 sb.AppendLine("vidhlcolor=" + ColorTranslator.ToHtml(VidHighlightColor)); sb.AppendLine("vidclickcolor=" + ColorTranslator.ToHtml(VidClickColor));
@@ -234,22 +236,30 @@ namespace SnapLite
             return new Doc(copy) { Path = path, Name = System.IO.Path.GetFileNameWithoutExtension(path), Dirty = false };
         }
 
+        // a session file from File > Open or File Explorer: a .clicktrail opens where it is; a shared .xlsession is kept in the sessions folder (still encrypted) and opens from there
+        public static void OpenSessionFile(string file)
+        {
+            string open = file;
+            if (file.EndsWith(SessionDoc.ShareExt, StringComparison.OrdinalIgnoreCase))
+            {
+                SharedFile.Unprotect(file); Directory.CreateDirectory(Settings.Folder);      // throws when it was changed or did not come from XL-Capture
+                string dst = Path.Combine(Settings.Folder, Path.GetFileName(file)); int n = 1;
+                while (File.Exists(dst) && !string.Equals(Path.GetFullPath(dst), Path.GetFullPath(file), StringComparison.OrdinalIgnoreCase)) dst = Path.Combine(Settings.Folder, Path.GetFileNameWithoutExtension(file) + " (" + (++n) + ")" + SessionDoc.ShareExt);
+                if (!string.Equals(Path.GetFullPath(dst), Path.GetFullPath(file), StringComparison.OrdinalIgnoreCase)) File.Copy(file, dst);
+                open = dst;
+            }
+            ShowSession(open); if (Main != null) Main.RefreshTray();
+        }
+
         void OpenFile()
         {
-            using (var d = new OpenFileDialog { InitialDirectory = Settings.Folder, Filter = "Pictures, videos, projects and shared sessions|*.snapl;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.mp4;*.avi;*.xlsession|All files|*.*" })
+            using (var d = new OpenFileDialog { InitialDirectory = Settings.Folder, Filter = "Pictures, videos, projects and sessions|*.snapl;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.mp4;*.avi;*.clicktrail;*.xlsession|All files|*.*" })
             {
                 if (d.ShowDialog(this) != DialogResult.OK) return;
-                if (d.FileName.EndsWith(SessionDoc.ShareExt, StringComparison.OrdinalIgnoreCase))        // a session shared with you: kept in the sessions folder, still encrypted
+                if (SessionDoc.IsSessionFile(d.FileName))
                 {
-                    try
-                    {
-                        SharedFile.Unprotect(d.FileName); Directory.CreateDirectory(Settings.Folder);
-                        string dst = Path.Combine(Settings.Folder, Path.GetFileName(d.FileName)); int n = 1;
-                        while (File.Exists(dst) && !string.Equals(Path.GetFullPath(dst), Path.GetFullPath(d.FileName), StringComparison.OrdinalIgnoreCase)) dst = Path.Combine(Settings.Folder, Path.GetFileNameWithoutExtension(d.FileName) + " (" + (++n) + ")" + SessionDoc.ShareExt);
-                        if (!string.Equals(Path.GetFullPath(dst), Path.GetFullPath(d.FileName), StringComparison.OrdinalIgnoreCase)) File.Copy(d.FileName, dst);
-                        ShowSession(dst); RefreshTray();
-                    }
-                    catch (Exception ex) { MessageBox.Show(this, ex.Message, "Open shared session"); }
+                    try { OpenSessionFile(d.FileName); }
+                    catch (Exception ex) { MessageBox.Show(this, ex.Message, "Open session"); }
                     return;
                 }
                 if (d.FileName.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) || d.FileName.EndsWith(".avi", StringComparison.OrdinalIgnoreCase)) { OpenVideo(d.FileName); return; }

@@ -1,4 +1,4 @@
-// XL-Capture Editor (Snagit-style): menu bar, ribbon of modes and tools, Quick Styles + Tool Properties panel,
+﻿// XL-Capture Editor (Snagit-style): menu bar, ribbon of modes and tools, Quick Styles + Tool Properties panel,
 // bottom bar and recent-captures tray. One window; captures switch inside it.
 using System;
 using System.Collections.Generic;
@@ -265,6 +265,7 @@ namespace SnapLite
                     foreach (ToolStripItem it in r.Items)
                     {
                         if (it == spacer) { afterSpacer = true; continue; }
+                        if (!it.Available) continue;      // hidden tools take no room
                         int w = it.Width + it.Margin.Horizontal;
                         if (it.Alignment == ToolStripItemAlignment.Right) rt += w; else if (afterSpacer) mid += w; else left += w;
                     }
@@ -278,6 +279,14 @@ namespace SnapLite
                 finally { laying = false; }
             };
             return r;
+        }
+        // the picture tools (Favorites to More) are only there where they can be used: not for a session, and for a video only while drawing on it (the Shape button)
+        void ShowPictureTools()
+        {
+            bool show = !sessionMode && (!videoMode || annotating);
+            if (favBtn != null) favBtn.Visible = show; if (moreBtn != null) moreBtn.Visible = show;
+            foreach (var b in toolBtns.Values) b.Visible = show;
+            if (ribbon != null) ribbon.PerformLayout();
         }
         void BuildFavorites()
         {
@@ -348,6 +357,7 @@ namespace SnapLite
             ms.Items.Add(DD(Ic.Video, "&Video", "",
                 MI("Open a recording...", null, delegate { OpenRecording(); }), MI("Trim a video...", null, delegate { OpenRecording(); }),
                 MI("Edit in the video editor...", null, delegate { if (videoMode) EditInVideoEditor(); else { var p = PickVideoFile(); if (p != null) VideoEditorForm.OpenVideo(p); } }),
+                MI("New video project (blank editor)", null, delegate { VideoEditorForm.OpenBlank(); }),
                 MI("Open a video project...", null, delegate { using (var d = new OpenFileDialog { Filter = "XL-Capture video project|*" + VProject.Ext, InitialDirectory = Settings.Folder }) if (d.ShowDialog(this) == DialogResult.OK) VideoEditorForm.OpenProject(d.FileName); }), new ToolStripSeparator(), MI("Add a shape to this video", null, delegate { DrawOnVideo(Tool.Shape); }), MI("Blur part of this video", null, delegate { DrawOnVideo(Tool.Blur); })));
             var share = BuildShareMenu(); share.Text = "&Share"; ms.Items.Add(share);
             var showTray = new ToolStripMenuItem("Recent tray") { Checked = true, CheckOnClick = true }; showTray.CheckedChanged += delegate { trayOn = showTray.Checked; ApplyTray(); };
@@ -358,7 +368,7 @@ namespace SnapLite
                 MI("Library", "Ctrl+L", delegate { SetMode(!libraryMode); }), showTray, showRight, new ToolStripSeparator(), ThemeSwitch.MenuItem()));
             ms.Items.Add(ThemeSwitch.StripButton(this, Dpi.S(18)));
             ms.Items.Add(DD(Ic.Question, "&Help", "",
-                MI("Keyboard shortcuts", null, delegate { MessageBox.Show(this, "Tools: V move, A arrow, T text, C callout, R shape, G stamp, N step, F fill, P pen, M marker, H highlighter, Z magnify, O spotlight, B blur, K crop, X cut out, W smart move, E/J/Q/Y selections, I eyedropper.\n\nCtrl+Z undo, Ctrl+Y redo, Ctrl+C copy, Ctrl+Shift+C copy all, Ctrl+V paste, Ctrl+D duplicate, Del delete, arrows nudge, Shift constrains, Space+drag pans, Ctrl+wheel zooms.", "Shortcuts"); })));
+                MI("Check for updates...", null, delegate { Updates.CheckNow(this); }), MI("Open the App Hub", null, delegate { Updates.OpenAppHub(); }), MI("Keyboard shortcuts", null, delegate { MessageBox.Show(this, "Tools: V move, A arrow, T text, C callout, R shape, G stamp, N step, F fill, P pen, M marker, H highlighter, Z magnify, O spotlight, B blur, K crop, X cut out, W smart move, E/J/Q/Y selections, I eyedropper.\n\nCtrl+Z undo, Ctrl+Y redo, Ctrl+C copy, Ctrl+Shift+C copy all, Ctrl+V paste, Ctrl+D duplicate, Del delete, arrows nudge, Shift constrains, Space+drag pans, Ctrl+wheel zooms.", "Shortcuts"); })));
             return ms;
         }
 
@@ -449,6 +459,7 @@ namespace SnapLite
             if (sessionView != null) { sessionView.Visible = on; if (on) sessionView.BringToFront(); }
             scroller.Visible = !on && !libraryMode && cur != null; empty.Visible = !on && !libraryMode && cur == null;
             foreach (ToolStripItem it in ribbon.Items) if (it != modeEditor && it != modeLibrary && !(it.Text == "Capture") && !(it.Text == "Create") && !(it is ToolStripSeparator) && it != spacer) it.Enabled = !on && !libraryMode;
+            ShowPictureTools();
             if (on) SyncHistoryButtons();      // Undo and Redo follow the session's own history while it is open
             shareBtn.Enabled = copyAllBtn.Enabled = !libraryMode;       // a session is shared and copied from the same two buttons as a picture
             SwapShareItems(on);

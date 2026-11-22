@@ -1,4 +1,4 @@
-// XL-Capture Setup: one file that installs XL-Capture for the person running it (no administrator rights needed), and takes it away again.
+﻿// XL-Capture Setup: one file that installs XL-Capture for the person running it (no administrator rights needed), and takes it away again.
 //   XL-Capture-Setup.exe                 asks, then installs
 //   XL-Capture-Setup.exe /S              silent install        (/D=C:\folder  install folder, /NODESKTOP, /NOSTART, /NOLAUNCH)
 //   Uninstall.exe                       in the install folder; also in Windows Settings > Apps
@@ -121,6 +121,9 @@ namespace XLCaptureSetup
                     try { k.SetValue("EstimatedSize", (int)((new FileInfo(exe).Length + new FileInfo(uninstaller).Length) / 1024), RegistryValueKind.DWord); } catch { }
                 }
 
+                say("Opening video projects and sessions in XL-Capture");
+                try { var p = Process.Start(new ProcessStartInfo(exe, "--register-files") { UseShellExecute = false, CreateNoWindow = true }); if (p != null) p.WaitForExit(15000); } catch { }
+
                 say("Setting up the Claude skill for slide packs");
                 try { var p = Process.Start(new ProcessStartInfo(exe, "--install-skill") { UseShellExecute = false, CreateNoWindow = true }); if (p != null) p.WaitForExit(15000); } catch { }
                 return null;
@@ -136,6 +139,11 @@ namespace XLCaptureSetup
                 say("Removing shortcuts"); try { File.Delete(Info.StartMenuLink); } catch { } try { File.Delete(Info.DesktopLink); } catch { }
                 using (var k = Registry.CurrentUser.OpenSubKey(Info.RunKey, true)) { if (k != null) k.DeleteValue("XL-Capture", false); }
                 Registry.CurrentUser.DeleteSubKeyTree(Info.UninstallKey, false);
+                // .xlvideo no longer opens with XL-Capture (the projects themselves are kept)
+                try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\XLCapture.VideoProject", false); using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Classes\.xlvideo")) { if (k != null && (k.GetValue("") as string) == "XLCapture.VideoProject") { k.Close(); Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\.xlvideo", false); } } } catch { }
+                // nor do sessions: .xlsession is XL-Capture's own; on .clicktrail (ClickTrail's too) only XL-Capture's "Open with" entry goes
+                try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\XLCapture.Session", false); using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Classes\.xlsession")) { if (k != null && (k.GetValue("") as string) == "XLCapture.Session") { k.Close(); Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\.xlsession", false); } } } catch { }
+                try { using (var o = Registry.CurrentUser.OpenSubKey(@"Software\Classes\.clicktrail\OpenWithProgids", true)) if (o != null) o.DeleteValue("XLCapture.Session", false); } catch { }
                 say("Removing the program");
                 string self = Path.GetFullPath(Application.ExecutablePath);
                 foreach (var f in Directory.GetFiles(folder)) { if (string.Equals(Path.GetFullPath(f), self, StringComparison.OrdinalIgnoreCase)) continue; try { File.Delete(f); } catch { } }

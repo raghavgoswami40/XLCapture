@@ -24,7 +24,7 @@ namespace SnapLite
         readonly TextBox name; readonly Label meta; readonly ListBox list; readonly Panel preview; readonly Label screenLabel;
         readonly ToolTip tips = new ToolTip(); Label zoomLabel; readonly Panel tools; TextBox inline; SessionStep inlineFor; readonly ComboBox pictureBox; readonly Label pictureLabel;
         readonly ToolStripMenuItem bDup, bMerge, bSplit, bCrop, bWhole, bPaste, bOriginal, bDelScreen, bPics, bPdf, bPpt;
-        ToolStripMenuItem bGroup, bAbove, bRename, bTakeOut, bUngroup;
+        ToolStripMenuItem bGroup, bAbove, bRename, bTakeOut, bUngroup, bDelShape, bDelShapes;
         readonly FlatButton bUndo, bApply, bCancelCrop, cropBtn; readonly FlatButton[] menuButtons;
         public ToolStripItem[] ShareItems { get; private set; }        // what the editor's Share button offers while a session is open
         List<List<SessionStep>> groups = new List<List<SessionStep>>();
@@ -34,9 +34,9 @@ namespace SnapLite
         class Row { public int Group = -1; public SessionStep Step; public bool Header; public string Task; public int Screens, Steps; }      // a task's heading, a screen, or a step
 
         // ---- undo: a snapshot of every step's editable state, kept before each change
-        class StepState { public SessionStep S; public bool Break, Typed, BoxEdited, TextEdited; public byte[] Frame, Custom; public string From, Text, Param, Task; public Rectangle Crop, Box; public PointF? Badge, TextPos; public int X, Y; public float Round; }
+        class StepState { public SessionStep S; public bool Break, Typed, BoxEdited, TextEdited; public byte[] Frame, Custom; public string From, Text, Param, Task; public Rectangle Crop, Box; public PointF? Badge, TextPos; public int X, Y; public float Round; public List<SessionShape> Shapes; }
         readonly List<List<StepState>> undoStack = new List<List<StepState>>();
-        List<StepState> Snapshot() { return Doc.Steps.Select(s => new StepState { S = s, Break = s.BreakBefore, Typed = s.Typed, BoxEdited = s.BoxEdited, TextEdited = s.StepTextEdited, Frame = s.Frame, Custom = s.CustomFrame, From = s.FrameFrom, Text = s.StepText, Param = s.Param, Task = s.Task, Crop = s.Crop, Box = s.Box, Badge = s.BadgePos, TextPos = s.TextPos, X = s.X, Y = s.Y, Round = s.Round }).ToList(); }
+        List<StepState> Snapshot() { return Doc.Steps.Select(s => new StepState { S = s, Break = s.BreakBefore, Typed = s.Typed, BoxEdited = s.BoxEdited, TextEdited = s.StepTextEdited, Frame = s.Frame, Custom = s.CustomFrame, From = s.FrameFrom, Text = s.StepText, Param = s.Param, Task = s.Task, Crop = s.Crop, Box = s.Box, Badge = s.BadgePos, TextPos = s.TextPos, X = s.X, Y = s.Y, Round = s.Round, Shapes = SessionShape.CopyAll(s.Shapes) }).ToList(); }
         readonly List<List<StepState>> redoStack = new List<List<StepState>>();
         public event EventHandler HistoryChanged;
         public bool CanUndo { get { return undoStack.Count > 0; } }
@@ -61,8 +61,8 @@ namespace SnapLite
         void Restore(List<StepState> snap)
         {
             Doc.Steps.Clear();
-            foreach (var t in snap) { var s = t.S; s.BreakBefore = t.Break; s.Typed = t.Typed; s.BoxEdited = t.BoxEdited; s.StepTextEdited = t.TextEdited; s.Frame = t.Frame; s.CustomFrame = t.Custom; s.FrameFrom = t.From; s.StepText = t.Text; s.Param = t.Param; s.Task = t.Task ?? ""; s.Crop = t.Crop; s.Box = t.Box; s.BadgePos = t.Badge; s.TextPos = t.TextPos; s.X = t.X; s.Y = t.Y; s.Round = t.Round; Doc.Steps.Add(s); }
-            Doc.Renumber(); Doc.Dirty = true; cropMode = false; var keep = current; current = null; Rebuild(Math.Min(screen, Math.Max(0, Doc.Groups().Count - 1)));
+            foreach (var t in snap) { var s = t.S; s.BreakBefore = t.Break; s.Typed = t.Typed; s.BoxEdited = t.BoxEdited; s.StepTextEdited = t.TextEdited; s.Frame = t.Frame; s.CustomFrame = t.Custom; s.FrameFrom = t.From; s.StepText = t.Text; s.Param = t.Param; s.Task = t.Task ?? ""; s.Crop = t.Crop; s.Box = t.Box; s.BadgePos = t.Badge; s.TextPos = t.TextPos; s.X = t.X; s.Y = t.Y; s.Round = t.Round; s.Shapes = SessionShape.CopyAll(t.Shapes); Doc.Steps.Add(s); }
+            Doc.Renumber(); Doc.Dirty = true; cropMode = false; selShape = null; drawKind = null; var keep = current; current = null; Rebuild(Math.Min(screen, Math.Max(0, Doc.Groups().Count - 1)));
             if (keep != null && Doc.Steps.Contains(keep)) SelectStep(keep);
             HistoryMoved();
         }
@@ -108,6 +108,11 @@ namespace SnapLite
             MenuItem(stepMenu, "Edit step text", "Change the instruction for the selected step (F2)", EditText);
             MenuItem(stepMenu, "Add a step", "Add a step by hand to this screen, for something that is not a click", AddStep);
             MenuItem(stepMenu, "Delete step", "Remove the selected step (Del)", DeleteStep);
+            stepMenu.Items.Add(new ToolStripSeparator());
+            MenuItem(stepMenu, "Copy steps", "Copy the selected steps (box, number, text and shapes) to paste on this or another screenshot (Ctrl+C)", CopySteps);
+            var pasteItem = MenuItem(stepMenu, "Paste steps", "Paste the copied steps on this screenshot, in the same place, after the selected step (Ctrl+V)", delegate { PasteSteps(); });
+            MenuItem(stepMenu, "Duplicate steps", "Make a copy of the selected steps on the same screenshot, a little down and to the right (Ctrl+D)", delegate { DuplicateSteps(); });
+            stepMenu.Opening += delegate { pasteItem.Enabled = HasCopiedSteps; };
             stepMenu.Items.Add(new ToolStripSeparator());
             MenuItem(stepMenu, "Move up", "Move the selected step earlier", delegate { Move(-1); });
             MenuItem(stepMenu, "Move down", "Move the selected step later", delegate { Move(1); });
@@ -178,10 +183,25 @@ namespace SnapLite
             MenuItem(exportMenu, "Slide pack for Claude...", "One slide per screenshot, grouped by task: a folder Claude turns into the slide pack PowerPoint", ExportSlidePack);
             ShareItems = exportMenu.Items.Cast<ToolStripItem>().ToArray();       // shown by the Share button in the editor's ribbon, not by a button here
             var screenBtn = MenuButton("Screen", "Merge, crop, replace or delete this screen's screenshot", screenMenu, 34, 6); var appearBtn = AppearanceButton();
+            var shapeMenu = NewMenu();
+            foreach (var kd in new[] { "rect", "ellipse", "arrow", "line", "highlight" })
+            {
+                string kk = kd; MenuItem(shapeMenu, "Draw " + (kk == "arrow" ? "an " : "a ") + SessionShape.Name(kk), "Drag on the screenshot to draw " + (kk == "arrow" ? "an " : "a ") + SessionShape.Name(kk) + ". Then drag it to move it, or drag its handles to change it. Esc stops drawing.", delegate { StartShape(kk); });
+            }
+            shapeMenu.Items.Add(new ToolStripSeparator());
+            MenuItem(shapeMenu, "Shape colour...", "The colour of the shapes you draw next (and of the selected shape)", ShapeColour);
+            var widthItem = new ToolStripMenuItem("Line width") { Padding = Dpi.P(4, 5, 4, 5) };
+            foreach (var wd in new[] { new KeyValuePair<string, int>("Thin", 2), new KeyValuePair<string, int>("Medium", 3), new KeyValuePair<string, int>("Thick", 6), new KeyValuePair<string, int>("Extra thick", 10) })
+            { var w2 = wd; widthItem.DropDownItems.Add(new ToolStripMenuItem(w2.Key, null, delegate { ShapeWidthSet(w2.Value); })); }
+            shapeMenu.Items.Add(widthItem);
+            shapeMenu.Items.Add(new ToolStripSeparator());
+            bDelShape = MenuItem(shapeMenu, "Delete the selected shape", "Remove the shape you clicked (Del)", DeleteShape);
+            bDelShapes = MenuItem(shapeMenu, "Delete all the shapes on this screen", "Remove every shape drawn on this screenshot (Undo brings them back)", DeleteAllShapes);
+            var shapesBtn = MenuButton("Shapes", "Draw rectangles, ellipses, arrows, lines and highlights on the screenshot", shapeMenu, 34, 6);
             var taskBtn = MenuButton("Task", "Group screens into tasks: a task is a name for several screenshots", taskMenu, 34, 6);
-            toolsL.Controls.Add(screenBtn); toolsL.Controls.Add(taskBtn); toolsL.Controls.Add(appearBtn);
+            toolsL.Controls.Add(screenBtn); toolsL.Controls.Add(taskBtn); toolsL.Controls.Add(shapesBtn); toolsL.Controls.Add(appearBtn);
             cropBtn = mk(toolsL, "Crop", Ic.Crop, "Show only part of the screenshot (then Enter keeps it, Esc leaves it)", StartCrop, false, 34);
-            menuButtons = new[] { screenBtn, appearBtn, cropBtn, taskBtn };
+            menuButtons = new[] { screenBtn, appearBtn, cropBtn, taskBtn, shapesBtn };
             bApply = mk(toolsR, "Apply crop", Ic.Check, "Keep the selected part (Enter)", ApplyCrop, true, 34); bCancelCrop = mk(toolsR, "Cancel", null, "Leave the crop as it was (Esc)", CancelCrop, false, 34);
             bApply.Visible = false; bCancelCrop.Visible = false;
             bUndo = mk(toolsR, "", Ic.Undo, "Undo the last change (Ctrl+Z)", Undo, false, 34); bUndo.Enabled = false;
@@ -350,7 +370,7 @@ namespace SnapLite
         // ------------------------------------------------------------ the picture
         void ShowScreen(int g)
         {
-            screen = g; pan = PointF.Empty;
+            screen = g; pan = PointF.Empty; selShape = null;
             byte[] pic = groups.Count > 0 && g >= 0 && g < groups.Count ? SessionDoc.PictureOf(groups[g]) : null;
             if (!ReferenceEquals(pic, baseRef) || (pic != null && baseBmp == null))     // decode again only when the picture is another one
             {
@@ -452,6 +472,7 @@ namespace SnapLite
             g.TranslateTransform(r.X - v.X * k, r.Y - v.Y * k); g.ScaleTransform(k, k);
             Doc.DrawMarks(g, groups[screen], current, baseBmp.Width, true, v, 1);
             g.ResetClip(); Doc.DrawMarks(g, groups[screen], current, baseBmp.Width, true, v, 2);          // text outside the screenshot: plain, on the pasteboard
+            if (selShape != null && !cropMode) PaintShapeHandles(g);
             var hv = CornersShownFor();      // the four corners to drag to resize a box show only while the pointer is over it, and not while its roundness is being set
             if (hv != null) for (int c = 0; c < 4; c++) { var hr = CornerHandle(hv, c); g.FillRectangle(Brushes.White, hr); using (var p = new Pen(Doc.BoxColor, 2f * baseBmp.Width / 1600f)) g.DrawRectangle(p, hr.X, hr.Y, hr.Width, hr.Height); }
             if (Doc.ShowBoxes && current != null && groups[screen].Contains(current) && current.Kind != "scroll")
@@ -506,7 +527,7 @@ namespace SnapLite
         int resizeCorner;
 
         // ------------------------------------------------------------ dragging boxes and numbers
-        enum Drag { None, MoveBox, Resize, Round, Badge, Text, CropMove, CropSize, CropNew }
+        enum Drag { None, MoveBox, Resize, Round, Badge, Text, CropMove, CropSize, CropNew, ShapeNew, ShapeMove, ShapeHandle }
         float roundStart;
         Drag drag; PointF dragFrom; Rectangle boxStart, cropStart; PointF? badgeStart, textStart; PointF textOrigin; int cropHandle; List<StepState> pending; int startX, startY;
         bool cropMode; Rectangle cropRect;
@@ -517,14 +538,18 @@ namespace SnapLite
             if (baseBmp == null || e.Button != MouseButtons.Left || groups.Count == 0) return;
             var pt = ToImage(e.Location); dragFrom = pt;
             if (cropMode) { StartCropDrag(pt); return; }
+            if (drawKind != null) { BeginShape(pt); return; }
+            if (selShape != null) { int hh = ShapeHandleAt(selShape, pt); if (hh >= 0) { BeginShapeDrag(Drag.ShapeHandle, pt, hh); return; } }
             var g = groups[screen]; float br = SessionDoc.BadgeRadius(baseBmp.Width, Doc.StepSize);
             SessionStep hit = null; Drag mode = Drag.None;
             var under = ShapeUnder(pt); if (under != null) { int c = CornerAt(under, pt); if (c >= 0) { hit = under; mode = Drag.Resize; resizeCorner = c; } }
             if (hit == null && current != null && g.Contains(current) && OnRoundHandle(current, pt)) { hit = current; mode = Drag.Round; }
             if (hit == null && Doc.ShowText) for (int i = g.Count - 1; i >= 0; i--) { var tb = Doc.TextBox(g[i], baseBmp.Width, baseBmp.Height); if (tb.HasValue && tb.Value.Contains(pt)) { hit = g[i]; mode = Drag.Text; textOrigin = tb.Value.Location; break; } }
             if (hit == null && Doc.ShowNumbers) for (int i = g.Count - 1; i >= 0; i--) { var c = SessionDoc.BadgeCenter(g[i], baseBmp.Width, Doc.StepSize); if (Math.Sqrt((pt.X - c.X) * (pt.X - c.X) + (pt.Y - c.Y) * (pt.Y - c.Y)) <= br) { hit = g[i]; mode = Drag.Badge; break; } }
+            if (hit == null) { SessionStep owner; var shot = ShapeAt(pt, out owner); if (shot != null) { selShape = shot; selShapeStep = owner; BeginShapeDrag(Drag.ShapeMove, pt, -1); preview.Invalidate(); return; } }
             if (hit == null) for (int i = g.Count - 1; i >= 0; i--) { var b = g[i].Box; var rr = new RectangleF(b.X - 4, b.Y - 4, b.Width + 8, b.Height + 8); if (rr.Contains(pt)) { hit = g[i]; mode = Drag.MoveBox; break; } }
-            if (hit == null) { if (zoomK > 1.001f) { panning = true; panFrom = e.Location; panStart0 = pan; preview.Cursor = Cursors.SizeAll; } return; }
+            if (hit == null) { if (selShape != null) { selShape = null; preview.Invalidate(); } if (zoomK > 1.001f) { panning = true; panFrom = e.Location; panStart0 = pan; preview.Cursor = Cursors.SizeAll; } return; }
+            if (selShape != null) { selShape = null; preview.Invalidate(); }
             if (hit != current) { current = hit; SelectStep(hit); }
             hoverStep = hit; drag = mode; roundStart = hit.Round; boxStart = hit.Box; badgeStart = hit.BadgePos; textStart = hit.TextPos; startX = hit.X; startY = hit.Y; pending = Snapshot();
             if (mode == Drag.Badge && !hit.BadgePos.HasValue) badgeStart = SessionDoc.BadgeCenter(hit, baseBmp.Width, Doc.StepSize);
@@ -537,6 +562,8 @@ namespace SnapLite
             if (drag == Drag.None)
             {
                 Cursor = Cursors.Default; if (cropMode) { Cursor = CropCursor(pt); return; }
+                if (drawKind != null) { Cursor = Cursors.Cross; return; }
+                { int sh = selShape != null ? ShapeHandleAt(selShape, pt) : -1; if (sh >= 0) { Cursor = selShape.Linear ? Cursors.SizeAll : sh == 0 || sh == 3 ? Cursors.SizeNWSE : Cursors.SizeNESW; return; } SessionStep so; if (ShapeAt(pt, out so) != null) { Cursor = Cursors.SizeAll; return; } }
                 var g = groups[screen]; var under = ShapeUnder(pt); SetHover(under); int hc = under != null ? CornerAt(under, pt) : -1;
                 if (hc >= 0) Cursor = hc == 0 || hc == 3 ? Cursors.SizeNWSE : Cursors.SizeNESW;
                 else if (current != null && g.Contains(current) && OnRoundHandle(current, pt)) Cursor = Cursors.SizeWE;
@@ -546,6 +573,7 @@ namespace SnapLite
             }
             float dx = pt.X - dragFrom.X, dy = pt.Y - dragFrom.Y;
             if (drag == Drag.CropMove || drag == Drag.CropSize || drag == Drag.CropNew) { DragCrop(pt); preview.Invalidate(); return; }
+            if (drag == Drag.ShapeNew || drag == Drag.ShapeMove || drag == Drag.ShapeHandle) { DragShape(pt); preview.Invalidate(); return; }
             var cur = current; if (cur == null) return;
             if (drag == Drag.Round)
             {
@@ -577,9 +605,155 @@ namespace SnapLite
             if (drag == Drag.None) return;
             var d = drag; drag = Drag.None;
             if (d == Drag.CropMove || d == Drag.CropSize || d == Drag.CropNew) { if (cropRect.Width < 40 || cropRect.Height < 40) cropRect = cropStart; preview.Invalidate(); return; }
+            if (d == Drag.ShapeNew || d == Drag.ShapeMove || d == Drag.ShapeHandle) { EndShapeDrag(d); return; }
             var cur = current; if (cur != null && (cur.Box != boxStart || cur.BadgePos != badgeStart || cur.TextPos != textStart || cur.Round != roundStart) && pending != null) { Push(pending); Doc.Dirty = true; }
             pending = null; UpdateTools(); list.Invalidate();
         }
+
+        // ------------------------------------------------------------ shapes drawn on the screenshot
+        string drawKind; SessionShape selShape; SessionStep selShapeStep; SessionShape shapeBefore; int shapeHandle; List<StepState> shapePending; bool shapeMoved;
+        SessionStep ShapeOwner() { var g = groups[screen]; return current != null && g.Contains(current) ? current : g[0]; }
+        void StartShape(string kind)
+        {
+            if (baseBmp == null || groups.Count == 0) { Say("This screen has no picture to draw on."); return; }
+            drawKind = kind; selShape = null; preview.Cursor = Cursors.Cross; preview.Focus(); preview.Invalidate();
+            Say("Drag on the screenshot to draw " + (kind == "arrow" ? "an " : "a ") + SessionShape.Name(kind) + ". Esc stops.");
+        }
+        float ShapeTol() { return 7f / Math.Max(0.05f, Fit(View())); }
+        // a new shape: it is added at once (so it shows as it is dragged); a click without a drag leaves nothing behind
+        void BeginShape(PointF pt)
+        {
+            float lim = 0; pt = new PointF(Math.Max(lim, Math.Min(baseBmp.Width, pt.X)), Math.Max(lim, Math.Min(baseBmp.Height, pt.Y)));
+            shapePending = Snapshot(); var owner = ShapeOwner();
+            var sh = new SessionShape { Kind = drawKind, A = pt, B = pt, Color = Doc.ShapeColor, Width = Doc.ShapeWidth };
+            if (owner.Shapes == null) owner.Shapes = new List<SessionShape>(); owner.Shapes.Add(sh);
+            selShape = sh; selShapeStep = owner; shapeBefore = sh.Clone(); shapeMoved = false; drag = Drag.ShapeNew; preview.Invalidate();
+        }
+        void BeginShapeDrag(Drag mode, PointF pt, int handle)
+        {
+            shapePending = Snapshot(); shapeBefore = selShape.Clone(); shapeHandle = handle; shapeMoved = false; drag = mode; dragFrom = pt;
+        }
+        void DragShape(PointF pt)
+        {
+            var sh = selShape; if (sh == null) return; float W = baseBmp.Width, H = baseBmp.Height;
+            Func<PointF, PointF> clamp = p => new PointF(Math.Max(0, Math.Min(W, p.X)), Math.Max(0, Math.Min(H, p.Y)));
+            if (drag == Drag.ShapeNew) { sh.B = clamp(pt); }
+            else if (drag == Drag.ShapeMove)
+            {
+                float dx = pt.X - dragFrom.X, dy = pt.Y - dragFrom.Y, minx = Math.Min(shapeBefore.A.X, shapeBefore.B.X), maxx = Math.Max(shapeBefore.A.X, shapeBefore.B.X), miny = Math.Min(shapeBefore.A.Y, shapeBefore.B.Y), maxy = Math.Max(shapeBefore.A.Y, shapeBefore.B.Y);
+                dx = Math.Max(-minx, Math.Min(W - maxx, dx)); dy = Math.Max(-miny, Math.Min(H - maxy, dy));
+                sh.A = new PointF(shapeBefore.A.X + dx, shapeBefore.A.Y + dy); sh.B = new PointF(shapeBefore.B.X + dx, shapeBefore.B.Y + dy);
+            }
+            else if (drag == Drag.ShapeHandle)
+            {
+                var p = clamp(pt);
+                if (sh.Linear) { if (shapeHandle == 0) sh.A = p; else sh.B = p; }
+                else
+                {
+                    // the corner being dragged moves; the opposite corner stays where it was (handles: 0 top left, 1 top right, 2 bottom left, 3 bottom right)
+                    var b = shapeBefore.Bounds; float l = b.Left, t = b.Top, rt = b.Right, bt = b.Bottom;
+                    if (shapeHandle % 2 == 0) l = p.X; else rt = p.X; if (shapeHandle < 2) t = p.Y; else bt = p.Y;
+                    sh.A = new PointF(l, t); sh.B = new PointF(rt, bt);
+                }
+            }
+            shapeMoved = true;
+        }
+        void EndShapeDrag(Drag d)
+        {
+            var sh = selShape;
+            if (d == Drag.ShapeNew)
+            {
+                float tol = ShapeTol() * 1.5f; var b = sh.Bounds; bool tiny = sh.Linear ? Dist(sh.A, sh.B) < tol : b.Width < tol && b.Height < tol;
+                if (tiny) { selShapeStep.Shapes.Remove(sh); if (selShapeStep.Shapes.Count == 0) selShapeStep.Shapes = null; selShape = null; shapePending = null; preview.Invalidate(); return; }      // a click, not a shape
+                Push(shapePending); Doc.Dirty = true; drawKind = null; preview.Cursor = Cursors.Default; shapePending = null; preview.Invalidate(); list.Invalidate(); UpdateTools(); return;
+            }
+            if (shapeMoved && sh != null && shapePending != null) { Push(shapePending); Doc.Dirty = true; }
+            shapePending = null; preview.Invalidate();
+        }
+        // the shape the pointer is over (the selected one first, then the last drawn), and the step that owns it
+        SessionShape ShapeAt(PointF pt, out SessionStep owner)
+        {
+            owner = null; if (baseBmp == null || groups.Count == 0) return null; float tol = ShapeTol();
+            if (selShape != null && selShapeStep != null && groups[screen].Contains(selShapeStep) && selShapeStep.Shapes != null && selShapeStep.Shapes.Contains(selShape) && ShapeHit(selShape, pt, tol, true)) { owner = selShapeStep; return selShape; }
+            var g = groups[screen];
+            for (int i = g.Count - 1; i >= 0; i--) { var l = g[i].Shapes; if (l == null) continue; for (int j = l.Count - 1; j >= 0; j--) if (ShapeHit(l[j], pt, tol, false)) { owner = g[i]; return l[j]; } }
+            return null;
+        }
+        // on the line (or in the highlight); the selected shape can also be taken from inside
+        static bool ShapeHit(SessionShape sh, PointF pt, float tol, bool inside)
+        {
+            tol += sh.Width * 0.5f; var b = sh.Bounds;
+            if (sh.Linear)
+            {
+                float vx = sh.B.X - sh.A.X, vy = sh.B.Y - sh.A.Y, len2 = vx * vx + vy * vy; float t = len2 <= 0 ? 0 : Math.Max(0, Math.Min(1, ((pt.X - sh.A.X) * vx + (pt.Y - sh.A.Y) * vy) / len2));
+                return Dist(pt, new PointF(sh.A.X + t * vx, sh.A.Y + t * vy)) <= tol;
+            }
+            var outer = b; outer.Inflate(tol, tol); if (!outer.Contains(pt)) return false;
+            if (sh.Kind == "highlight" || inside) return true;
+            if (sh.Kind == "ellipse")
+            {
+                float rx = Math.Max(1, b.Width / 2), ry = Math.Max(1, b.Height / 2), dx = (pt.X - (b.X + rx)) / rx, dy = (pt.Y - (b.Y + ry)) / ry; float d = (float)Math.Sqrt(dx * dx + dy * dy);
+                return Math.Abs(d - 1) * Math.Min(rx, ry) <= tol;
+            }
+            var inner = b; inner.Inflate(-tol, -tol); return inner.Width <= 0 || inner.Height <= 0 || !inner.Contains(pt);
+        }
+        // the handles of the selected shape: two ends for an arrow or a line, four corners for the others
+        PointF[] ShapeHandles(SessionShape sh)
+        {
+            if (sh.Linear) return new[] { sh.A, sh.B };
+            var b = sh.Bounds; return new[] { new PointF(b.Left, b.Top), new PointF(b.Right, b.Top), new PointF(b.Left, b.Bottom), new PointF(b.Right, b.Bottom) };
+        }
+        int ShapeHandleAt(SessionShape sh, PointF pt)
+        {
+            float tol = ShapeTol() * 1.4f; var hs = ShapeHandles(sh);
+            for (int i = hs.Length - 1; i >= 0; i--) if (Dist(pt, hs[i]) <= tol) return i;
+            return -1;
+        }
+        void PaintShapeHandles(Graphics g)
+        {
+            if (selShape == null || selShapeStep == null || !groups[screen].Contains(selShapeStep) || selShapeStep.Shapes == null || !selShapeStep.Shapes.Contains(selShape)) return;
+            float h = 10f / Math.Max(0.05f, Fit(View())), bw = 1.5f / Math.Max(0.05f, Fit(View()));
+            if (!selShape.Linear) using (var p = new Pen(Color.FromArgb(160, Theme.Accent), bw) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dash }) { var b = selShape.Bounds; g.DrawRectangle(p, b.X, b.Y, b.Width, b.Height); }
+            foreach (var pt in ShapeHandles(selShape)) { var hr = new RectangleF(pt.X - h / 2, pt.Y - h / 2, h, h); g.FillRectangle(Brushes.White, hr); using (var p = new Pen(Theme.Accent, bw)) g.DrawRectangle(p, hr.X, hr.Y, hr.Width, hr.Height); }
+        }
+        void ShapeColour()
+        {
+            Color c; if (!ColorPickerDialog.Pick(FindForm(), Doc.ShapeColor, "Shape colour", out c)) return;
+            if (selShape != null && SelectedShapeValid()) { Push(); selShape.Color = c; }
+            Doc.ShapeColor = c; Doc.Dirty = true; preview.Invalidate();
+        }
+        void ShapeWidthSet(int w)
+        {
+            if (selShape != null && SelectedShapeValid()) { Push(); selShape.Width = w; }
+            Doc.ShapeWidth = w; Doc.Dirty = true; preview.Invalidate();
+        }
+        bool SelectedShapeValid() { return selShape != null && selShapeStep != null && selShapeStep.Shapes != null && selShapeStep.Shapes.Contains(selShape); }
+        void DeleteShape()
+        {
+            if (!SelectedShapeValid()) { Say("Click a shape on the screenshot first."); return; }
+            Push(); selShapeStep.Shapes.Remove(selShape); if (selShapeStep.Shapes.Count == 0) selShapeStep.Shapes = null; selShape = null; Doc.Dirty = true; preview.Invalidate();
+        }
+        void DeleteAllShapes()
+        {
+            if (groups.Count == 0) return; var g = groups[screen]; if (!g.Any(x => x.Shapes != null)) { Say("There are no shapes on this screen."); return; }
+            Push(); foreach (var x in g) x.Shapes = null; selShape = null; Doc.Dirty = true; preview.Invalidate();
+        }
+        // an arrow key moves the selected shape a pixel (Shift: ten); a run of presses is one change to undo
+        bool NudgeShape(Keys keyData)
+        {
+            if (!SelectedShapeValid() || baseBmp == null) return false;
+            int step = (keyData & Keys.Shift) != 0 ? 10 : 1, dx = 0, dy = 0;
+            switch (keyData & ~Keys.Shift) { case Keys.Left: dx = -step; break; case Keys.Right: dx = step; break; case Keys.Up: dy = -step; break; case Keys.Down: dy = step; break; default: return false; }
+            if (nudged != selShapeStep || (DateTime.UtcNow - nudgeAt).TotalMilliseconds > 900) Push();
+            nudged = selShapeStep; nudgeAt = DateTime.UtcNow;
+            selShape.A = new PointF(selShape.A.X + dx, selShape.A.Y + dy); selShape.B = new PointF(selShape.B.X + dx, selShape.B.Y + dy); Doc.Dirty = true; preview.Invalidate(); return true;
+        }
+        internal void DrawShapeForTest(string kind, PointF from, PointF to)
+        {
+            StartShape(kind); BeginShape(from); selShape.B = to; shapeMoved = true; drag = Drag.ShapeNew; EndShapeDrag(Drag.ShapeNew); drag = Drag.None;
+        }
+        internal SessionShape SelectedShapeForTest { get { return selShape; } }
+        internal void DeleteShapeForTest() { DeleteShape(); }
 
         // ------------------------------------------------------------ cropping
         void StartCrop()
@@ -816,6 +990,85 @@ namespace SnapLite
             Doc.Steps.InsertRange(at, copies); Doc.Renumber(); Doc.Dirty = true; current = null; baseRef = null;
             Rebuild(screen + 1); SelectGroupRow(screen); Say("Copied the screenshot and its " + g.Count + (g.Count == 1 ? " step" : " steps") + ". The copy is only shown, a replay does not act on it. Undo removes it.");
         }
+
+        // ---- copying steps: a step's box, number, text and shapes, pasted on this screenshot or another one (in this session, or one opened later)
+        const string StepsFormat = "XLCaptureSteps";
+        static List<SessionStep> copiedSteps;
+        internal static bool HasCopiedSteps { get { if (copiedSteps == null || copiedSteps.Count == 0) return false; try { return Clipboard.ContainsData(StepsFormat); } catch { return false; } } }
+        // the steps the selection covers: selected step rows, and every step of a selected screen or task; with nothing selected, the step the person is on
+        List<SessionStep> StepsToCopy()
+        {
+            var l = new List<SessionStep>();
+            foreach (var r in SelectedRows()) if (r.Step != null && !l.Contains(r.Step)) l.Add(r.Step);
+            foreach (var g in SelectedScreens()) foreach (var s in groups[g]) if (!l.Contains(s)) l.Add(s);
+            if (l.Count == 0 && current != null) l.Add(current);
+            return l.OrderBy(s => Doc.Steps.IndexOf(s)).ToList();
+        }
+        internal void CopySteps()
+        {
+            if (Doc == null) return;
+            var l = StepsToCopy(); if (l.Count == 0) { Say("Select the steps to copy first (Ctrl+click or Shift+click for several)."); return; }
+            copiedSteps = l.Select(s => s.Clone()).ToList();
+            // the clipboard says steps were copied (and carries their text for other apps), so a later copy elsewhere is not pasted here as steps
+            try { var d = new DataObject(); d.SetData(StepsFormat, "steps"); d.SetText(string.Join(Environment.NewLine, l.Select(s => s.Plain))); Clipboard.SetDataObject(d, true); } catch { }
+            Say("Copied " + (l.Count == 1 ? "step " + l[0].Seq : l.Count + " steps") + ". Go to a screenshot and paste (Ctrl+V), or right-click where the box should go and choose Paste steps.");
+        }
+        internal int PasteSteps() { return PasteStepsAt(null); }
+        // at: the point on the picture the first pasted box is centred on (the others keep their places around it)
+        internal int PasteStepsAt(PointF? at)
+        {
+            if (Doc == null || groups.Count == 0) return 0;
+            if (!HasCopiedSteps) { Say("Copy one or more steps first: select them, then Ctrl+C (or Step > Copy steps)."); return 0; }
+            return PlaceCopies(copiedSteps, at, "Pasted");
+        }
+        // Duplicate: a copy of the selected steps right after them on the same screenshot, a little down and to the right (the clipboard is left alone)
+        internal int DuplicateSteps()
+        {
+            if (Doc == null) return 0;
+            var l = StepsToCopy(); if (l.Count == 0) { Say("Select the steps to duplicate first."); return 0; }
+            int gi = GroupOf(l[l.Count - 1]); if (gi != screen) ShowScreen(gi);
+            current = l[l.Count - 1];
+            return PlaceCopies(l.Select(s => s.Clone()).ToList(), null, "Duplicated");
+        }
+        int PlaceCopies(List<SessionStep> src, PointF? at, string verb)
+        {
+            var g = groups[screen]; var first = g[0];
+            var after = current != null && g.Contains(current) ? current : g[g.Count - 1];
+            int w = baseBmp != null ? baseBmp.Width : Math.Max(1, first.Vw), h = baseBmp != null ? baseBmp.Height : Math.Max(1, first.Vh);
+            // where they go: centred on the point clicked; on a screen that already has them, a little down and to the right so the copy shows; elsewhere, the same place
+            float dx = 0, dy = 0; var b0 = src[0].Box;
+            if (at.HasValue) { dx = at.Value.X - (b0.X + b0.Width / 2f); dy = at.Value.Y - (b0.Y + b0.Height / 2f); }
+            else if (src.Any(c => g.Any(s => s.Id == c.Id || s.Box == c.Box))) { dx = dy = 16 * Math.Max(1f, w / 1600f); }
+            // kept on the picture: the boxes together are moved back inside it
+            var all = src.Select(c => c.Box).Where(r => r.Width > 0 && r.Height > 0).ToList();
+            if (all.Count > 0)
+            {
+                float l = all.Min(r => r.Left) + dx, t = all.Min(r => r.Top) + dy, rt = all.Max(r => r.Right) + dx, bt = all.Max(r => r.Bottom) + dy;
+                if (rt > w) dx -= rt - w; if (bt > h) dy -= bt - h;
+                l = all.Min(r => r.Left) + dx; t = all.Min(r => r.Top) + dy; if (l < 0) dx -= l; if (t < 0) dy -= t;
+            }
+            int mx = (int)Math.Round(dx), my = (int)Math.Round(dy); long stamp = DateTime.Now.Ticks; var made = new List<SessionStep>();
+            foreach (var c in src)
+            {
+                var s = c.Clone(); s.Id = Doc.Id + "_p" + stamp + "_" + made.Count; s.Seq = 0;
+                // the copy is a step on this screen: no picture of its own, the screen's task and size; it is shown and exported, but a replay does not act on it
+                s.BreakBefore = false; s.Frame = null; s.AfterFrame = null; s.CustomFrame = null; s.FrameFrom = ""; s.Crop = Rectangle.Empty;
+                s.Decor = true; s.Param = ""; s.Typed = false; s.Expect = ""; s.Task = first.Task ?? ""; s.Vw = first.Vw; s.Vh = first.Vh;
+                s.Ts = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds;
+                if (s.Extra != null) { s.Extra.Remove("frameW"); s.Extra.Remove("frameH"); }
+                s.Box = new Rectangle(s.Box.X + mx, s.Box.Y + my, s.Box.Width, s.Box.Height); s.X += mx; s.Y += my; s.BoxEdited = true;
+                if (s.BadgePos.HasValue) s.BadgePos = new PointF(s.BadgePos.Value.X + mx, s.BadgePos.Value.Y + my);
+                if (s.TextPos.HasValue) s.TextPos = new PointF(s.TextPos.Value.X + mx, s.TextPos.Value.Y + my);
+                if (s.Shapes != null) foreach (var sh in s.Shapes) { sh.A = new PointF(sh.A.X + mx, sh.A.Y + my); sh.B = new PointF(sh.B.X + mx, sh.B.Y + my); }
+                made.Add(s);
+            }
+            Push(); Doc.Steps.InsertRange(Doc.Steps.IndexOf(after) + 1, made); Doc.Renumber(); Doc.Dirty = true;
+            int keep = screen; current = null; Rebuild(keep);
+            list.ClearSelected(); foreach (var s in made) for (int i = 0; i < list.Items.Count; i++) if (((Row)list.Items[i]).Step == s) list.SetSelected(i, true);
+            current = made[made.Count - 1]; anchor = -1; ShowScreen(keep); list.Invalidate();
+            Say(verb + " " + (made.Count == 1 ? "1 step" : made.Count + " steps") + " on screen " + (keep + 1) + ". Drag a box to move it; Undo removes " + (made.Count == 1 ? "it" : "them") + ".");
+            return made.Count;
+        }
         ContextMenuStrip StepMenu()
         {
             var m = NewMenu();
@@ -824,6 +1077,10 @@ namespace SnapLite
             var mp = MenuItem(m, "Merge with previous", "Use the previous screen's screenshot for this step's screen too", MergeWithPrevious); mp.Enabled = current != null && groups.Count > 0 && GroupOf(current) > 0;
             if (current != null && current.Round >= 0 && Doc.BoxShape == "rounded") MenuItem(m, "Reset box corners", "Go back to the automatic roundness for this box", delegate { Push(); current.Round = -1; Doc.Dirty = true; preview.Invalidate(); });
             m.Items.Add(new ToolStripSeparator());
+            MenuItem(m, "Copy steps", "Copy the selected steps (box, number, text and shapes) to paste on this or another screenshot (Ctrl+C)", CopySteps);
+            MenuItem(m, "Paste steps", "Paste the copied steps after this step, in the same place on the screenshot (Ctrl+V)", delegate { PasteSteps(); }).Enabled = HasCopiedSteps;
+            MenuItem(m, "Duplicate steps", "Make a copy of the selected steps on this screenshot, a little down and to the right (Ctrl+D)", delegate { DuplicateSteps(); });
+            m.Items.Add(new ToolStripSeparator());
             MenuItem(m, "Copy screenshot", "Copy this screen with its boxes, numbers and text, to paste into another app", CopyScreenshot);
             MenuItem(m, "Duplicate screenshot", "Make a copy of this screen right after it", DuplicateScreen);
             if (current != null && current.TextPos.HasValue) MenuItem(m, "Put the text back beside its number", "Undo moving this step's text", delegate { Push(); current.TextPos = null; Doc.Dirty = true; preview.Invalidate(); });
@@ -831,9 +1088,13 @@ namespace SnapLite
             MenuItem(m, "Delete step", "Remove this step (Del)", DeleteStep);
             return m;
         }
-        ContextMenuStrip ScreenMenu()
+        // at: the point on the picture that was right-clicked, where pasted steps go (null from the list: they go where they were)
+        ContextMenuStrip ScreenMenu(PointF? at = null)
         {
             var m = NewMenu();
+            MenuItem(m, "Paste steps" + (at.HasValue ? " here" : ""), at.HasValue ? "Paste the copied steps with the first box where you clicked (Ctrl+V pastes them in the same place)" : "Paste the copied steps on this screenshot, in the same place (Ctrl+V)", delegate { PasteStepsAt(at); }).Enabled = HasCopiedSteps;
+            MenuItem(m, "Copy this screen's steps", "Copy every step on this screenshot, to paste on another one", delegate { SelectGroupRow(screen); CopySteps(); });
+            m.Items.Add(new ToolStripSeparator());
             MenuItem(m, "Copy screenshot", "Copy this screen with its boxes, numbers and text, to paste into another app", CopyScreenshot);
             MenuItem(m, "Duplicate screenshot", "Make a copy of this screen right after it", DuplicateScreen);
             var merge = MenuItem(m, "Merge with previous", "Use the previous screen's screenshot for this screen's steps too", MergeWithPrevious); merge.Enabled = screen > 0;
@@ -850,7 +1111,7 @@ namespace SnapLite
             var pt = ToImage(at); var g = groups[screen]; float br = SessionDoc.BadgeRadius(baseBmp.Width, Doc.StepSize); SessionStep hit = null;
             for (int i = g.Count - 1; i >= 0 && hit == null && Doc.ShowNumbers; i--) { var c = SessionDoc.BadgeCenter(g[i], baseBmp.Width, Doc.StepSize); if (Math.Sqrt((pt.X - c.X) * (pt.X - c.X) + (pt.Y - c.Y) * (pt.Y - c.Y)) <= br) hit = g[i]; }
             for (int i = g.Count - 1; i >= 0 && hit == null; i--) { var b = g[i].Box; if (new RectangleF(b.X - 4, b.Y - 4, b.Width + 8, b.Height + 8).Contains(pt)) hit = g[i]; }
-            if (hit != null) { current = hit; SelectStep(hit); StepMenu().Show(preview, at); } else ScreenMenu().Show(preview, at);
+            if (hit != null) { current = hit; SelectStep(hit); StepMenu().Show(preview, at); } else ScreenMenu(pt).Show(preview, at);
         }
         void ShareSession()
         {
@@ -1003,11 +1264,24 @@ namespace SnapLite
         }
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (drawKind != null && keyData == Keys.Escape) { drawKind = null; preview.Cursor = Cursors.Default; Say("Stopped drawing."); return true; }
+            if (selShape != null && !cropMode && ActiveControl == preview && !(ActiveControl is TextBox))
+            {
+                if (keyData == Keys.Delete) { DeleteShape(); return true; }
+                if (keyData == Keys.Escape) { selShape = null; preview.Invalidate(); return true; }
+                if (NudgeShape(keyData)) return true;
+            }
             if (cropMode && keyData == Keys.Enter) { ApplyCrop(); return true; }
             if (cropMode && keyData == Keys.Escape) { CancelCrop(); return true; }
             if (keyData == (Keys.Control | Keys.Z) && !(ActiveControl is TextBox)) { Undo(); return true; }
             if ((keyData == (Keys.Control | Keys.Y) || keyData == (Keys.Control | Keys.Shift | Keys.Z)) && !(ActiveControl is TextBox)) { Redo(); return true; }
             if (!cropMode && Doc != null && ActiveControl == preview && Selected != null && baseBmp != null && NudgeStep(keyData)) return true;      // an arrow key moves the selected box a pixel (Shift: ten)
+            if (!cropMode && Doc != null && inline == null && (ActiveControl == preview || ActiveControl == list))      // steps: copy, paste on this screenshot, duplicate
+            {
+                if (keyData == (Keys.Control | Keys.C)) { CopySteps(); return true; }
+                if (keyData == (Keys.Control | Keys.V)) { PasteSteps(); return true; }
+                if (keyData == (Keys.Control | Keys.D)) { DuplicateSteps(); return true; }
+            }
             if (keyData == Keys.Delete && !cropMode && Doc != null && (ActiveControl == preview || ActiveControl == list) && list.SelectedIndices.Count > 0 && inline == null) { DeleteSelection(); return true; }      // the picture holds the focus while the pointer is over it, so the key is caught here, not by the list
             return base.ProcessCmdKey(ref msg, keyData);
         }

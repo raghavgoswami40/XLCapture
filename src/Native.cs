@@ -272,16 +272,37 @@ namespace SnapLite
             b.UnlockBits(d);
         }
 
+        // How much bigger than the picture Windows hands over the pointer is shown, from the pointer size chosen in Windows (Settings > Accessibility > Mouse pointer):
+        // the pointer picture comes at the default size however large the pointer is set, and a recording with a small pointer looks nothing like the screen. 1 for the default size.
+        static float? pointerScale;
+        public static float PointerScale
+        {
+            get
+            {
+                if (pointerScale == null)
+                {
+                    double b = 32; try { var v = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Control Panel\Cursors", "CursorBaseSize", 32); if (v != null) b = Convert.ToDouble(v); } catch { }
+                    pointerScale = (float)Math.Max(1, Math.Min(3, b / 32.0 * 0.78));
+                }
+                return pointerScale.Value;
+            }
+        }
         public static void DrawCursor(Bitmap bmp, Point origin)
         {
             var ci = new CURSORINFO { cbSize = Marshal.SizeOf(typeof(CURSORINFO)) };
             if (!GetCursorInfo(ref ci) || (ci.flags & 1) == 0) return;
-            ICONINFO ii; int hx = 0, hy = 0;
-            if (GetIconInfo(ci.hCursor, out ii)) { hx = ii.xHotspot; hy = ii.yHotspot; if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask); if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor); }
+            ICONINFO ii; int hx = 0, hy = 0, size = 0;
+            if (GetIconInfo(ci.hCursor, out ii))
+            {
+                hx = ii.xHotspot; hy = ii.yHotspot;
+                try { var bm = ii.hbmColor != IntPtr.Zero ? ii.hbmColor : ii.hbmMask; using (var b = Image.FromHbitmap(bm)) size = Math.Max(b.Width, ii.hbmColor != IntPtr.Zero ? b.Height : b.Height / 2); } catch { }
+                if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask); if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
+            }
+            float k = PointerScale; int draw = size > 0 && k > 1.01f ? (int)Math.Round(size * k) : 0;
             using (var g = Graphics.FromImage(bmp))
             {
                 IntPtr hdc = g.GetHdc();
-                try { DrawIconEx(hdc, ci.pt.X - origin.X - hx, ci.pt.Y - origin.Y - hy, ci.hCursor, 0, 0, 0, IntPtr.Zero, 3); }
+                try { DrawIconEx(hdc, ci.pt.X - origin.X - (int)Math.Round(hx * (draw > 0 ? k : 1)), ci.pt.Y - origin.Y - (int)Math.Round(hy * (draw > 0 ? k : 1)), ci.hCursor, draw, draw, 0, IntPtr.Zero, 3); }
                 finally { g.ReleaseHdc(hdc); }
             }
         }

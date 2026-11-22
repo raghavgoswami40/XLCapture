@@ -14,6 +14,20 @@ using System.Web.Script.Serialization;
 
 namespace SnapLite
 {
+    // a shape drawn on a screenshot (rectangle, ellipse, highlight, arrow, line), in pixels of the picture; it belongs to a step, and shows on that step's screen
+    class SessionShape
+    {
+        public string Kind = "rect";             // rect | ellipse | highlight | arrow | line
+        public PointF A, B;                      // rect, ellipse, highlight: opposite corners; arrow, line: where it starts and ends
+        public Color Color = Color.FromArgb(0xE0, 0x1A, 0x3A); public float Width = 3;      // the line, in pixels of a 1600 px wide picture
+        public SessionShape Clone() { return (SessionShape)MemberwiseClone(); }
+        public static List<SessionShape> CopyAll(List<SessionShape> l) { return l == null || l.Count == 0 ? null : l.Select(x => x.Clone()).ToList(); }
+        public static readonly string[] Kinds = { "rect", "ellipse", "highlight", "arrow", "line" };
+        public static string Name(string k) { switch (k) { case "rect": return "rectangle"; case "ellipse": return "ellipse"; case "highlight": return "highlight"; case "arrow": return "arrow"; default: return "line"; } }
+        public bool Linear { get { return Kind == "arrow" || Kind == "line"; } }
+        public RectangleF Bounds { get { return RectangleF.FromLTRB(Math.Min(A.X, B.X), Math.Min(A.Y, B.Y), Math.Max(A.X, B.X), Math.Max(A.Y, B.Y)); } }
+    }
+
     class SessionStep
     {
         public string Id; public int Seq; public bool BreakBefore;
@@ -38,7 +52,8 @@ namespace SnapLite
         public float Round = -1;                   // how round this step's box corners are when the shape is rounded: a fraction of the shorter side (0 square .. 0.5 a capsule); -1 is the automatic roundness
         public PointF? TextPos;                    // where the step text sits on the screenshot (top-left), if it was moved; otherwise beside the number
         public bool Decor;                         // a copy made by Duplicate screenshot: drawn and exported, but a replay does not act on it
-        public SessionStep Clone() { var c = (SessionStep)MemberwiseClone(); if (Extra != null) c.Extra = new Dictionary<string, object>(Extra); return c; }
+        public List<SessionShape> Shapes;          // shapes drawn on this step's screenshot (null: none)
+        public SessionStep Clone() { var c = (SessionStep)MemberwiseClone(); if (Extra != null) c.Extra = new Dictionary<string, object>(Extra); c.Shapes = SessionShape.CopyAll(Shapes); return c; }
         public Dictionary<string, object> Extra;   // unknown fields from another app, kept on save
 
         // ClickTrail's generated instructions use **bold** markdown; show them without the markers
@@ -79,6 +94,7 @@ namespace SnapLite
         public Color BoxColor = Theme.Mark, StepColor = Theme.Mark;
         // how the marks look: whether boxes show, their shape, the size of the numbers, and the text drawn beside each number
         public bool ShowBoxes = true, ShowNumbers = true, ShowText = false, TextNumber = false; public string BoxShape = "rect";            // rect | rounded | ellipse
+        public Color ShapeColor = Color.FromArgb(0xE0, 0x1A, 0x3A); public int ShapeWidth = 3;      // what the next shape drawn on a screenshot looks like
         public int StepSize = 14;                                                                   // radius of a number, in pixels of a 1600 px wide picture
         public string TextStyle = "callout"; public Color CalloutColor = Color.White; public int CalloutOpacity = 100;        // the callout box: its fill colour and how solid it is (100 = solid)
         public string CalloutShape = "rounded";                                                    // the callout box's corners: rounded | square
@@ -191,6 +207,7 @@ namespace SnapLite
                 put("vw", s.Vw); put("vh", s.Vh); put("dpr", 1); put("scrollX", 0); put("scrollY", 0);
                 put("url", s.Url); put("title", s.Title); put("label", s.Label); put("text", ""); put("role", s.Role); put("tag", "");
                 put("container", s.Container); put("heading", ""); put("classHint", ""); put("testId", s.TestId);
+                if (s.Shapes != null && s.Shapes.Count > 0) put("shapes", s.Shapes.Select(x => (object)new Dictionary<string, object> { { "kind", x.Kind }, { "x1", Math.Round(x.A.X, 1) }, { "y1", Math.Round(x.A.Y, 1) }, { "x2", Math.Round(x.B.X, 1) }, { "y2", Math.Round(x.B.Y, 1) }, { "color", ColorTranslator.ToHtml(Color.FromArgb(255, x.Color)).ToLowerInvariant() }, { "width", Math.Round(x.Width, 1) } }).ToList()); else r.Remove("shapes");
                 put("boxEdited", s.BoxEdited); if (s.Decor) put("decor", true); else r.Remove("decor");
                 if (s.Round >= 0) put("boxRound", Math.Round(s.Round, 3)); else r.Remove("boxRound");
                 if (s.TextPos.HasValue) put("textPos", new Dictionary<string, object> { { "x", s.TextPos.Value.X }, { "y", s.TextPos.Value.Y } }); else r.Remove("textPos");
@@ -211,7 +228,7 @@ namespace SnapLite
             var style = ExtraStyle != null ? new Dictionary<string, object>(ExtraStyle) : new Dictionary<string, object>();
             style["boxColor"] = ColorTranslator.ToHtml(Color.FromArgb(255, BoxColor)).ToLowerInvariant(); style["stepColor"] = ColorTranslator.ToHtml(Color.FromArgb(255, StepColor)).ToLowerInvariant();
             style["showBoxes"] = ShowBoxes; style["showNumbers"] = ShowNumbers; style["showText"] = ShowText; style["textNumber"] = TextNumber; style["boxShape"] = BoxShape; style["stepSize"] = StepSize;
-            style["textStyle"] = TextStyle; if (CalloutShape == "square") style["calloutShape"] = CalloutShape; style["calloutColor"] = ColorTranslator.ToHtml(Color.FromArgb(255, CalloutColor)).ToLowerInvariant(); style["calloutOpacity"] = CalloutOpacity; style["textFont"] = TextFont; style["textWeight"] = TextWeight; style["textSize"] = TextSize; style["textColor"] = ColorTranslator.ToHtml(Color.FromArgb(255, TextColor)).ToLowerInvariant();
+            style["textStyle"] = TextStyle; if (CalloutShape == "square") style["calloutShape"] = CalloutShape; style["calloutColor"] = ColorTranslator.ToHtml(Color.FromArgb(255, CalloutColor)).ToLowerInvariant(); style["calloutOpacity"] = CalloutOpacity; style["shapeColor"] = ColorTranslator.ToHtml(Color.FromArgb(255, ShapeColor)).ToLowerInvariant(); style["shapeWidth"] = ShapeWidth; style["textFont"] = TextFont; style["textWeight"] = TextWeight; style["textSize"] = TextSize; style["textColor"] = ColorTranslator.ToHtml(Color.FromArgb(255, TextColor)).ToLowerInvariant();
             var header = new Dictionary<string, object> {
                 { "format", 1 }, { "app", "ClickTrail" }, { "producer", "XLCapture" }, { "savedAt", DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ") },
                 { "session", new Dictionary<string, object> { { "id", Id }, { "name", Name }, { "startedAt", (long)(StartedAt.ToUniversalTime() - new DateTime(1970, 1, 1)).TotalMilliseconds } } },
@@ -246,6 +263,7 @@ namespace SnapLite
         }
         static string S(Dictionary<string, object> d, string k) { object v; return d != null && d.TryGetValue(k, out v) && v != null ? Convert.ToString(v) : ""; }
         static int I(Dictionary<string, object> d, string k) { object v; if (d != null && d.TryGetValue(k, out v) && v != null) { try { return Convert.ToInt32(v); } catch { } } return 0; }
+        static float Num(Dictionary<string, object> d, string k, float dflt = 0) { object v; if (d != null && d.TryGetValue(k, out v) && v != null) { try { return Convert.ToSingle(v, System.Globalization.CultureInfo.InvariantCulture); } catch { } } return dflt; }
         static bool B(Dictionary<string, object> d, string k) { object v; return d != null && d.TryGetValue(k, out v) && v is bool && (bool)v; }
         static byte[] Blob(Stream fs, long b, object refObj)
         {
@@ -284,6 +302,8 @@ namespace SnapLite
                         object co; if (style.TryGetValue("calloutOpacity", out co) && co != null) { int ov = I(style, "calloutOpacity"); if (ov >= 0 && ov <= 100) doc.CalloutOpacity = ov; }
                         var tst = S(style, "textStyle"); if (tst == "callout" || tst == "plain") doc.TextStyle = tst;
                         doc.CalloutShape = S(style, "calloutShape") == "square" ? "square" : "rounded";
+                        var shc = S(style, "shapeColor"); if (shc.Length == 7) doc.ShapeColor = ColorTranslator.FromHtml(shc);
+                        int shw = I(style, "shapeWidth"); if (shw >= 1 && shw <= 40) doc.ShapeWidth = shw;
                         var tf = S(style, "textFont"); if (tf.Length > 0) doc.TextFont = tf;
                         var tw = S(style, "textWeight"); if (tw == "regular" || tw == "semibold" || tw == "bold") doc.TextWeight = tw;
                         int ts = I(style, "textSize"); if (ts >= 6 && ts <= 80) doc.TextSize = ts;
@@ -307,6 +327,20 @@ namespace SnapLite
                         StepText = S(r, "stepText"), StepTextEdited = B(r, "stepTextEdited"), Extra = r,
                         Manual = B(r, "manual"), BoxEdited = B(r, "boxEdited"), Decor = B(r, "decor"), FrameFrom = S(r, "frameFrom")
                     };
+                    if (r.ContainsKey("shapes") && r["shapes"] is System.Collections.IEnumerable && !(r["shapes"] is string))
+                        foreach (var so in (System.Collections.IEnumerable)r["shapes"])
+                        {
+                            var sd = so as Dictionary<string, object>; if (sd == null) continue;
+                            try
+                            {
+                                string kind = S(sd, "kind"); if (!SessionShape.Kinds.Contains(kind)) continue; string col = S(sd, "color");
+                                var sh = new SessionShape { Kind = kind, A = new PointF(Num(sd, "x1"), Num(sd, "y1")), B = new PointF(Num(sd, "x2"), Num(sd, "y2")), Width = Math.Max(1f, Math.Min(40f, Num(sd, "width", 3))) };
+                                if (col.Length == 7) sh.Color = ColorTranslator.FromHtml(col);
+                                if (s.Shapes == null) s.Shapes = new List<SessionShape>(); s.Shapes.Add(sh);
+                            }
+                            catch { }
+                        }
+                    s.Extra.Remove("shapes");
                     var cr = r.ContainsKey("crop") ? r["crop"] as Dictionary<string, object> : null;
                     if (cr != null) s.Crop = new Rectangle(I(cr, "x"), I(cr, "y"), I(cr, "w"), I(cr, "h"));
                     var bp = r.ContainsKey("badgePos") ? r["badgePos"] as Dictionary<string, object> : null;
@@ -498,6 +532,7 @@ namespace SnapLite
             {
                 bool hi = highlight == null || s == highlight;
                 float r = StepSize * k; var center = BadgeCenter(s, imageWidth, StepSize);
+                if (part != 2 && s.Shapes != null) foreach (var sh in s.Shapes) DrawShape(gr, sh, k);      // the shapes drawn on the screenshot go under the boxes and numbers
                 if (part != 2)
                 {
                     var c = Color.FromArgb(hi ? 255 : 150, BoxColor);
@@ -515,6 +550,24 @@ namespace SnapLite
                 var tr = TextRect(gr, s, center, r, k, bounds); if (!tr.HasValue) continue;
                 bool outside = IsOutside(tr.Value, view);
                 if (part == 0 || (part == 1 && !outside) || (part == 2 && outside)) DrawStepText(gr, s, tr.Value, k, hi, outside);
+            }
+        }
+        // one shape, in the picture's own pixels; k scales the line to the size of the picture (as the boxes are)
+        public static void DrawShape(Graphics gr, SessionShape sh, float k)
+        {
+            var c = Color.FromArgb(255, sh.Color); float w = Math.Max(1f, sh.Width * k); var b = sh.Bounds;
+            switch (sh.Kind)
+            {
+                case "highlight": using (var br = new SolidBrush(Color.FromArgb(90, sh.Color))) gr.FillRectangle(br, b.X, b.Y, b.Width, b.Height); break;
+                case "rect": using (var p = new Pen(c, w) { LineJoin = LineJoin.Miter }) gr.DrawRectangle(p, b.X, b.Y, b.Width, b.Height); break;
+                case "ellipse": using (var p = new Pen(c, w)) gr.DrawEllipse(p, b.X, b.Y, b.Width, b.Height); break;
+                default:
+                    using (var p = new Pen(c, w) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    {
+                        if (sh.Kind == "arrow") { float head = Math.Max(3f, 2.4f + 0.2f * sh.Width); p.CustomEndCap = new AdjustableArrowCap(head, head * 1.15f, true); }
+                        gr.DrawLine(p, sh.A, sh.B);
+                    }
+                    break;
             }
         }
         static bool IsOutside(RectangleF label, Rectangle view)
@@ -639,6 +692,13 @@ namespace SnapLite
             foreach (var s in g)
             {
                 if (s.Kind != "scroll" && ShowBoxes) doc.Objs.Add(new ShapeObj { Kind = BoxShape == "ellipse" ? ShapeKind.Ellipse : BoxShape == "rounded" ? ShapeKind.Rounded : ShapeKind.Rect, Corner = s.Round >= 0 ? Math.Min(0.5f, s.Round) * Math.Min(s.Box.Width, s.Box.Height) : 10, A = new PointF(s.Box.X + dx, s.Box.Y + dy), B = new PointF(s.Box.Right + dx, s.Box.Bottom + dy), Stroke = BoxColor, Width = 3 * k });
+                if (s.Shapes != null)
+                    foreach (var sh in s.Shapes)
+                    {
+                        var a = new PointF(sh.A.X + dx, sh.A.Y + dy); var bq = new PointF(sh.B.X + dx, sh.B.Y + dy);
+                        if (sh.Linear) doc.Objs.Add(new LineObj { A = a, B = bq, Stroke = sh.Color, Width = sh.Width * k, ArrowEnd = sh.Kind == "arrow" });
+                        else doc.Objs.Add(new ShapeObj { Kind = sh.Kind == "ellipse" ? ShapeKind.Ellipse : ShapeKind.Rect, A = a, B = bq, Stroke = sh.Color, Width = sh.Kind == "highlight" ? 0 : sh.Width * k, Fill = sh.Kind == "highlight" ? Color.FromArgb(90, sh.Color) : Color.Transparent });
+                    }
                 float r = StepSize * k; var c = BadgeCenter(s, fullW, StepSize); c = new PointF(c.X + dx, c.Y + dy);
                 if (s.Kind == "scroll" && !s.BadgePos.HasValue) c = new PointF(s.X + dx, s.Y + dy);
                 if (ShowNumbers) doc.Objs.Add(new StepObj { Number = s.Seq, A = new PointF(c.X - r, c.Y - r), B = new PointF(c.X + r, c.Y + r), Fill = StepColor, Stroke = Color.White, Width = 2 });

@@ -1,4 +1,4 @@
-// The video editor's own media engine, on Windows' Media Foundation: read any video's pictures (as plain 32-bit bitmaps) and its sound (as 48 kHz stereo),
+﻿// The video editor's own media engine, on Windows' Media Foundation: read any video's pictures (as plain 32-bit bitmaps) and its sound (as 48 kHz stereo),
 // write an MP4 (H.264 and AAC) one picture at a time, and play sound for the preview. The editor composes every picture itself (zooms, transitions,
 // annotations), so it needs the pictures one by one, which the media composer used elsewhere in the app cannot give.
 using System;
@@ -418,7 +418,7 @@ namespace SnapLite
         [DllImport("winmm.dll")] static extern int waveOutGetPosition(IntPtr h, ref MMTIME t, int size);
 
         const int Frames = 4800, Count = 4;      // 0.1 s per buffer
-        IntPtr dev; readonly IntPtr[] hdrs = new IntPtr[Count], bufs = new IntPtr[Count]; Thread th; volatile bool run; readonly Func<float[], int, int> fill; bool open;
+        IntPtr dev; readonly IntPtr[] hdrs = new IntPtr[Count], bufs = new IntPtr[Count]; Thread th; volatile bool run; volatile Func<float[], int, int> fill; bool open; readonly object devLock = new object();
         // fill(buffer, frames): writes up to that many stereo frames, returns how many (0 = nothing more)
         public WavePlayer(Func<float[], int, int> fill) { this.fill = fill; }
         public bool Start()
@@ -438,19 +438,27 @@ namespace SnapLite
                 bool any = false;
                 for (int i = 0; i < Count && run; i++)
                 {
-                    var h = (WAVEHDR)Marshal.PtrToStructure(hdrs[i], typeof(WAVEHDR));
-                    if ((h.dwFlags & 1) == 0) continue;      // still playing
-                    if (prepared[i]) { waveOutUnprepareHeader(dev, hdrs[i], hs); prepared[i] = false; }
-                    Array.Clear(fl, 0, fl.Length); int n = fill(fl, Frames);
-                    for (int k = 0; k < Frames * 2; k++) { float v = fl[k]; pcm[k] = (short)(v >= 1f ? 32767 : v <= -1f ? -32768 : v * 32767f); }
-                    Marshal.Copy(pcm, 0, bufs[i], Frames * 2);
-                    h = new WAVEHDR { lpData = bufs[i], dwBufferLength = Frames * 4 }; Marshal.StructureToPtr(h, hdrs[i], false);
-                    waveOutPrepareHeader(dev, hdrs[i], hs); prepared[i] = true; waveOutWrite(dev, hdrs[i], hs); any = true;
+                    lock (devLock)
+                    {
+                        var h = (WAVEHDR)Marshal.PtrToStructure(hdrs[i], typeof(WAVEHDR));
+                        if ((h.dwFlags & 1) == 0) continue;      // still playing
+                        if (prepared[i]) { waveOutUnprepareHeader(dev, hdrs[i], hs); prepared[i] = false; }
+                        Array.Clear(fl, 0, fl.Length); var f = fill; int n = f != null ? f(fl, Frames) : 0;      // no fill: silence
+                        for (int k = 0; k < Frames * 2; k++) { float v = fl[k]; pcm[k] = (short)(v >= 1f ? 32767 : v <= -1f ? -32768 : v * 32767f); }
+                        Marshal.Copy(pcm, 0, bufs[i], Frames * 2);
+                        h = new WAVEHDR { lpData = bufs[i], dwBufferLength = Frames * 4 }; Marshal.StructureToPtr(h, hdrs[i], false);
+                        waveOutPrepareHeader(dev, hdrs[i], hs); prepared[i] = true; waveOutWrite(dev, hdrs[i], hs); any = true;
+                    }
                 }
                 if (!any) Thread.Sleep(10);
             }
         }
-        // seconds played since Start
+        // play something else from now on (null: silence): what is queued is dropped, so it is heard at once, and the position starts again from 0
+        public void Restart(Func<float[], int, int> f)
+        {
+            lock (devLock) { fill = f; lock (sync) { if (open) waveOutReset(dev); } }
+        }
+        // seconds played since Start (or the last Restart)
         readonly object sync = new object();      // the position is read from another thread: never while the device is being closed
         public double Position
         {

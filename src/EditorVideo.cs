@@ -79,6 +79,7 @@ namespace SnapLite
             var pixelTools = new[] { Tool.Crop, Tool.Cut, Tool.SmartMove, Tool.SelEllipse, Tool.Lasso, Tool.Wand, Tool.Magnify, Tool.Spotlight };
             foreach (ToolStripItem it in moreBtn.DropDownItems) { bool px = limited && (pixelTools.Any(t => NameOf(t) == it.Text) || it.Text == "Grab text (OCR)"); it.Enabled = !px; }
             foreach (ToolStripItem it in menu.Items) if (it.Text == "&Image") it.Enabled = !videoMode;
+            ShowPictureTools();
             if (videoMode) SyncHistoryButtons();
         }
         // Undo and Redo: while drawing, the marks' own history first; then the video's (cuts, joins and the like)

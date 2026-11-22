@@ -7,8 +7,8 @@ run on macOS), built with Electron the same way as XL-PDF's Mac version, and it 
 
 `npm run dist:mac` writes two zips to `release\mac\`:
 
-- `XL-Capture-1.4.0-mac-arm64.zip`: Macs with an Apple chip (M1 and later).
-- `XL-Capture-1.4.0-mac-x64.zip`: Macs with an Intel chip. (Apple menu > About This Mac shows which you have.)
+- `XL-Capture-1.6.0-mac-arm64.zip`: Macs with an Apple chip (M1 and later).
+- `XL-Capture-1.6.0-mac-x64.zip`: Macs with an Intel chip. (Apple menu > About This Mac shows which you have.)
 
 Unzip, right-click **Install XL-Capture.command** > Open. It copies the app into Applications, clears the
 "downloaded" flag, signs it for that Mac and opens it. **READ ME FIRST.txt** in the zip has the same steps by hand and

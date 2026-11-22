@@ -649,6 +649,41 @@ namespace SnapLite
             Active = true; clock.Restart();
             if (Warning.Length > 0) Hub.Toast("Recording without everything", Warning.Trim());
             worker = new Thread(delegate() { Loop(fps); }) { IsBackground = true }; worker.Start();
+            if (cursorLog != null) { cursorThread = new Thread(SampleCursor) { IsBackground = true, Name = "cursor path" }; cursorThread.Start(); }
+        }
+
+        static Thread cursorThread;
+        [System.Runtime.InteropServices.DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+        [System.Runtime.InteropServices.DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
+        // The pointer's path is noted about 120 times a second, on its own thread, whatever the picture rate is (a 4K recording manages 10 to 15 pictures a second): so the pointer
+        // the editor draws from it moves smoothly, as it does on the screen. A line is "seconds x y clicked shape"; a quiet pointer is noted a few times a second only.
+        static void SampleCursor()
+        {
+            timeBeginPeriod(1);
+            try
+            {
+                var inv = System.Globalization.CultureInfo.InvariantCulture; int lastX = int.MinValue, lastY = int.MinValue, lastShape = -2; double lastT = -1; int pressed = lastPresses;
+                while (!stopFlag)
+                {
+                    if (Paused) { Thread.Sleep(20); continue; }
+                    var log = cursorLog; if (log == null) return;
+                    double t = Elapsed.TotalSeconds; Point cp; var hc = Native.CursorNow(out cp); int pr = CursorFx.Presses; int shape = -1;
+                    if (hc != IntPtr.Zero && !shapeIds.TryGetValue(hc, out shape))
+                    {
+                        // a pointer picture not seen before in this recording: kept once, as PNG
+                        shape = shapeIds.Count; shapeIds[hc] = shape;
+                        try { int hx, hy; using (var pic = Native.CursorPicture(hc, out hx, out hy)) using (var ms = new MemoryStream()) { pic.Save(ms, System.Drawing.Imaging.ImageFormat.Png); shapeLines.Append("#shape ").Append(shape).Append(' ').Append(hx).Append(' ').Append(hy).Append(' ').Append(Convert.ToBase64String(ms.ToArray())).Append('\n'); } } catch { }
+                    }
+                    int x = cp.X - area.X, y = cp.Y - area.Y; bool clicked = pr != pressed;
+                    if (clicked || x != lastX || y != lastY || shape != lastShape || t - lastT >= 0.25)
+                    {
+                        lock (log) log.Append(t.ToString("0.###", inv)).Append(' ').Append(x).Append(' ').Append(y).Append(' ').Append(clicked ? '1' : '0').Append(' ').Append(shape).Append('\n');
+                        lastX = x; lastY = y; lastShape = shape; lastT = t; pressed = pr; lastPresses = pr;
+                    }
+                    Thread.Sleep(8);
+                }
+            }
+            finally { timeEndPeriod(1); }
         }
 
         static void Loop(int fps)
@@ -659,20 +694,6 @@ namespace SnapLite
                 if (Paused) { Thread.Sleep(30); tick = (long)(Elapsed.TotalSeconds * fps); continue; }
                 long want = (long)(Elapsed.TotalSeconds * fps);
                 if (want < tick) { Thread.Sleep(4); continue; }
-                var log = cursorLog;
-                if (log != null)
-                {
-                    // where the pointer is in this frame, and whether a button went down since the last one: "seconds x y clicked"
-                    Point cp; var hc = Native.CursorNow(out cp); int pr = CursorFx.Presses; int shape = -1;
-                    if (hc != IntPtr.Zero && !shapeIds.TryGetValue(hc, out shape))
-                    {
-                        // a pointer picture not seen before in this recording: kept once, as PNG
-                        shape = shapeIds.Count; shapeIds[hc] = shape;
-                        try { int hx, hy; using (var pic = Native.CursorPicture(hc, out hx, out hy)) using (var ms = new MemoryStream()) { pic.Save(ms, System.Drawing.Imaging.ImageFormat.Png); shapeLines.Append("#shape ").Append(shape).Append(' ').Append(hx).Append(' ').Append(hy).Append(' ').Append(Convert.ToBase64String(ms.ToArray())).Append('\n'); } } catch { }
-                    }
-                    log.Append((tick / (double)fps).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)).Append(' ').Append(cp.X - area.X).Append(' ').Append(cp.Y - area.Y).Append(' ').Append(pr != lastPresses ? '1' : '0').Append(' ').Append(shape).Append('\n');
-                    lastPresses = pr;
-                }
                 using (var bmp = Native.Grab(area, false))
                 {
                     Bitmap cf = cam != null ? cam.Frame() : null;
@@ -715,7 +736,7 @@ namespace SnapLite
         {
             Active = false; stopFlag = true;
             if (Paused) { pausedTotal += DateTime.Now - pauseStart; Paused = false; }
-            worker.Join(2000); clock.Stop();
+            worker.Join(2000); if (cursorThread != null) { cursorThread.Join(1000); cursorThread = null; } clock.Stop();
             if (bar != null) { bar.Close(); bar = null; } if (panel != null) { panel.Close(); panel = null; } if (frame != null) { frame.Close(); frame = null; }
             CursorFx.Stop(); haveAudio = false; haveSys = false;
             if (mic != null) { mic.Stop(); haveAudio = mic.HasAudio; mic = null; }
@@ -810,7 +831,7 @@ namespace SnapLite
                     {
                         var head = new StringBuilder();
                         if (keepClean) head.Append("#fx hl=").Append(Settings.VidHighlight ? 1 : 0).Append(" cl=").Append(Settings.VidClick ? 1 : 0).Append(" hc=").Append(Settings.VidHighlightColor.ToArgb()).Append(" cc=").Append(Settings.VidClickColor.ToArgb())
-                            .Append(" dpi=").Append(Dpi.F(1f).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)).Append('\n').Append(shapeLines);
+                            .Append(" dpi=").Append(Dpi.F(1f).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)).Append(" ptr=").Append(Native.PointerScale.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)).Append('\n').Append(shapeLines);
                         File.WriteAllText(CursorTrack.FileFor(final), head.ToString() + cursorLog.ToString());
                     }
                 }

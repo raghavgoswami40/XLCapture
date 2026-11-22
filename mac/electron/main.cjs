@@ -43,6 +43,7 @@ const defaults = {
 let settings = { ...defaults };
 try { settings = { ...defaults, ...JSON.parse(fs.readFileSync(SETTINGS, 'utf8')) }; } catch {}
 if (TEST) settings.folder = path.join(TEST, 'captures');
+const updates = require('./update.cjs');
 const saveSettings = () => { try { fs.mkdirSync(path.dirname(SETTINGS), { recursive: true }); fs.writeFileSync(SETTINGS, JSON.stringify(settings, null, 2)); } catch {} };
 const folder = () => { fs.mkdirSync(settings.folder, { recursive: true }); return settings.folder; };
 
@@ -379,6 +380,9 @@ function updateTray() {
     { label: 'Editor and library', click: () => showEditor() },
     { label: 'Open the captures folder', click: () => shell.openPath(folder()) },
     { type: 'separator' },
+    { label: 'Check for updates...', click: () => updates.checkNow(null, settings, saveSettings) },
+    { label: 'Open the App Hub', click: () => updates.openAppHub() },
+    { type: 'separator' },
     { label: 'Quit XL-Capture', role: 'quit' },
   ]));
 }
@@ -405,7 +409,7 @@ function registerKeys() {
 
 function macMenu() {
   return Menu.buildFromTemplate([
-    { label: 'XL-Capture', submenu: [{ role: 'about' }, { type: 'separator' }, { label: 'Capture window', click: showHome }, { label: 'Editor and library', accelerator: 'CommandOrControl+E', click: () => showEditor() }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
+    { label: 'XL-Capture', submenu: [{ role: 'about' }, { label: 'Check for updates...', click: () => updates.checkNow(BrowserWindow.getFocusedWindow(), settings, saveSettings) }, { label: 'Open the App Hub', click: () => updates.openAppHub() }, { type: 'separator' }, { label: 'Capture window', click: showHome }, { label: 'Editor and library', accelerator: 'CommandOrControl+E', click: () => showEditor() }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
     { label: 'Capture', submenu: [
       { label: 'Capture area', accelerator: KEYS.area, click: () => capture('area') },
       { label: 'Capture window', accelerator: KEYS.window, click: () => capture('window') },
@@ -487,6 +491,7 @@ if (!app.requestSingleInstanceLock()) {
     const failed = registerKeys();
     if (failed.length) settings.keysFailed = failed;
     showHome();
+    updates.checkLater(settings, saveSettings);      // once a day: is there a newer version on the App Hub
     if (editorQueue.length) showEditor();
     if (TEST) require('./devtest.cjs')({ TEST, capture, startRecording, stopRecording, startSession, sess, showEditor, settings, wins: () => ({ home, editor, panel, frame, overlays: rec?.overlays ?? [] }) });
     app.on('activate', () => { if (!home && !editor) showHome(); });

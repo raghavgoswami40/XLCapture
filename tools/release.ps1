@@ -47,5 +47,8 @@ Run ``XL-Capture-Setup-$Version.exe``. It installs for you only, no administrato
 SHA-256 of the installer: ``$hash``
 "@
 Set-Content (Join-Path $dist "release-notes-$Version.md") $md -Encoding UTF8
+# latest.json: what XL-Capture reads to tell people a newer version is out (upload it over the old one on the App Hub, keeping its name and its "Anyone with the link" share)
+$latest = [ordered]@{ version = $Version; released = (Get-Date -Format 'yyyy-MM-dd'); notes = $Notes.Trim() }
+[IO.File]::WriteAllText((Join-Path $dist "latest.json"), ($latest | ConvertTo-Json), (New-Object System.Text.UTF8Encoding $false))
 "Release $Version is ready in $dist"
 Get-ChildItem $dist | Where-Object { $_.Name -like "*$Version*" } | Select-Object Name, @{ n = 'KB'; e = { [int]($_.Length / 1KB) } } | Format-Table -AutoSize | Out-String | Write-Host

@@ -1,4 +1,4 @@
-// What a video recording can add to the screen: the sound the computer is playing (WASAPI loopback, written to a WAV)
+﻿// What a video recording can add to the screen: the sound the computer is playing (WASAPI loopback, written to a WAV)
 // and the webcam (Windows' media frame reader; the newest picture is drawn into a corner of every recorded frame).
 using System;
 using System.Collections.Generic;
@@ -226,7 +226,7 @@ namespace SnapLite
         class Click { public Point At; public long Stamp; }
         static readonly List<Click> clicks = new List<Click>(); static Thread watcher; static volatile bool on;
         public static volatile int Presses;      // how many times a mouse button has gone down (the recorder's cursor path notes each new one)
-        const double AnimSeconds = 0.55;
+        const double AnimSeconds = 1.0;      // as in Snagit: a thin ring that opens slowly and fades over about a second
 
         public static void Start()
         {
@@ -253,7 +253,7 @@ namespace SnapLite
                 g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
                 if (Settings.VidHighlight)
                 {
-                    var p = Native.CursorPos; int x = p.X - area.X, y = p.Y - area.Y, r = Dpi.S(24);
+                    var p = Native.CursorPos; int x = p.X - area.X, y = p.Y - area.Y, r = Dpi.S(15);
                     if (x > -r && y > -r && x < bmp.Width + r && y < bmp.Height + r)
                         using (var b = new SolidBrush(Color.FromArgb(120, Settings.VidHighlightColor))) g.FillEllipse(b, x - r, y - r, r * 2, r * 2);
                 }
@@ -263,10 +263,9 @@ namespace SnapLite
                     foreach (var c in list)
                     {
                         double age = (now - c.Stamp) / (double)Stopwatch.Frequency; if (age < 0 || age > AnimSeconds) continue;
-                        double k = age / AnimSeconds, ease = 1 - (1 - k) * (1 - k); float r = Dpi.F((float)(8 + 30 * ease)); int a = (int)(230 * (1 - k));
+                        double k = age / AnimSeconds; float r = Dpi.F((float)(1.6 + 19.2 * k)); int a = (int)(255 * 0.6 * (1 - Math.Pow(k, 1.5)));
                         int x = c.At.X - area.X, y = c.At.Y - area.Y;
-                        using (var b = new SolidBrush(Color.FromArgb(a / 4, Settings.VidClickColor))) g.FillEllipse(b, x - r, y - r, r * 2, r * 2);
-                        using (var pen = new Pen(Color.FromArgb(a, Settings.VidClickColor), Dpi.F(3f))) g.DrawEllipse(pen, x - r, y - r, r * 2, r * 2);
+                        using (var pen = new Pen(Color.FromArgb(a, Settings.VidClickColor), Dpi.F(1.6f))) g.DrawEllipse(pen, x - r, y - r, r * 2, r * 2);
                     }
                 }
             }

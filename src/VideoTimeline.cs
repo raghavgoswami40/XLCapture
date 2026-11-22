@@ -16,6 +16,11 @@ namespace SnapLite
         public VProject Project;
         public double Time; public double SelA = -1, SelB = -1;      // the playhead, and the green..red range (none when SelA < 0)
         public VClip Selected; public VZoom SelectedZoom;
+        // several clips chosen at once (Ctrl+click, or dragging a box round them on an empty part of the tracks): they move, delete, copy and join together.
+        // Empty, or one clip, means just Selected.
+        public readonly List<VClip> Multi = new List<VClip>();
+        public List<VClip> SelectedClips { get { return Multi.Count > 1 ? Multi.ToList() : Selected != null ? new List<VClip> { Selected } : new List<VClip>(); } }
+        public bool IsSelected(VClip c) { return ReferenceEquals(c, Selected) || (Multi.Count > 1 && Multi.Contains(c)); }
         public VClip SelTrans; public bool SelTransStart;      // a selected transition: its clip and side (one across a cut is the left clip's end)
         public double Pps = 60;                                      // pixels per second
         double scrollX; int scrollY;
@@ -112,6 +117,12 @@ namespace SnapLite
             {
                 int x1 = Math.Max(a.Left, TimeToX(SelA)), x2 = Math.Min(Width, TimeToX(SelB));
                 if (x2 > x1) using (var b = new SolidBrush(Color.FromArgb(46, Theme.Accent))) g.FillRectangle(b, x1, RulerH, x2 - x1, a.Height);
+            }
+            // the box being dragged round clips
+            if (dragMode == Drag.Marquee && marquee.Width > 1)
+            {
+                using (var b = new SolidBrush(Color.FromArgb(40, Theme.Accent))) g.FillRectangle(b, marquee);
+                using (var p = new Pen(Theme.Accent) { DashStyle = DashStyle.Dash }) g.DrawRectangle(p, marquee);
             }
             // headers
             for (int ti = 0; ti < Project.Tracks.Count; ti++)
@@ -252,7 +263,7 @@ namespace SnapLite
                 if (c.HoldStart > 0) Hold(g, new Rectangle(r.Left, r.Top + labelH, (int)Math.Round(c.HoldStart * Pps), r.Height - labelH));
                 if (c.HoldEnd > 0) { int hw = (int)Math.Round(c.HoldEnd * Pps); Hold(g, new Rectangle(r.Right - hw, r.Top + labelH, hw, r.Height - labelH)); }
                 g.Restore(st);
-                using (var p = new Pen(ReferenceEquals(c, Selected) ? Theme.Ink : edge, ReferenceEquals(c, Selected) ? Dpi.S(3) : 1)) g.DrawPath(p, path);
+                using (var p = new Pen(IsSelected(c) ? Theme.Ink : edge, IsSelected(c) ? Dpi.S(3) : 1)) g.DrawPath(p, path);
             }
         }
         static void Hold(Graphics g, Rectangle r)
@@ -359,9 +370,10 @@ namespace SnapLite
         }
 
         // ---------------------------------------------------------------- mouse
-        enum Drag { None, Playhead, RangeNew, RangeA, RangeB, Move, TrimL, TrimR, HoldL, HoldR, Scroll, Zoom, ZoomStart, ZoomEnd, TransLen }
+        enum Drag { None, Marquee, Playhead, RangeNew, RangeA, RangeB, Move, TrimL, TrimR, HoldL, HoldR, Scroll, Zoom, ZoomStart, ZoomEnd, TransLen }
         TransItem dragTransItem; double origZLen; VClip ghostClip; bool ghostStart;
         bool Edits(Drag d) { return d == Drag.Move || d == Drag.TrimL || d == Drag.TrimR || d == Drag.HoldL || d == Drag.HoldR || d == Drag.Zoom || d == Drag.ZoomStart || d == Drag.ZoomEnd || d == Drag.TransLen; }
+        List<VClip> marqueeKeep; Dictionary<VClip, double> groupStarts; bool collapseOnUp; Rectangle marquee;
         Drag dragMode; Point downAt; VClip dragClip; int dragTrack; double origStart, origLen, origIn, origHoldS, origHoldE, grabOffset; bool holding, altDragged; bool moved; int scrollGrab; double origScroll; double dropAt = -1; VZoom dragZoom; double origAt;
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -404,12 +416,24 @@ namespace SnapLite
             if (tiHit >= 0) foreach (var c in Project.Tracks[tiHit].Clips) if (ClipRect(tiHit, c).Contains(e.Location)) { hit = c; hitTrack = tiHit; }
             if (hit == null)
             {
-                Selected = null; SelectedZoom = null; Fire(SelectionChanged);
-                if (e.Button == MouseButtons.Left) { dragMode = Drag.Playhead; DoSeek(Snap(t, null, false)); }
+                // an empty part of the tracks: a click moves the playhead, a drag draws a box that chooses the clips it touches (Ctrl adds to the ones chosen)
+                bool add = (ModifierKeys & Keys.Control) != 0;
+                if (!add) { Selected = null; Multi.Clear(); } SelectedZoom = null; Fire(SelectionChanged);
+                if (e.Button == MouseButtons.Left) { dragMode = Drag.Marquee; marquee = Rectangle.Empty; if (!add) DoSeek(Snap(t, null, false)); }
                 Invalidate(); return;
             }
             // a zoom arrow on the selected clip
             var r = ClipRect(hitTrack, hit); int zpart; VZoom z = HitZoom(r, hit, e.Location, out zpart);
+            collapseOnUp = false; groupStarts = null; if (Multi.Count > 1 && Multi.Contains(hit) && (ModifierKeys & Keys.Control) == 0) z = null;      // several chosen: a drag anywhere on one moves them all
+            if ((ModifierKeys & Keys.Control) != 0 && e.Button == MouseButtons.Left)
+            {
+                // Ctrl+click adds the clip to the chosen ones, or takes it out
+                if (Multi.Count == 0 && Selected != null && !ReferenceEquals(Selected, hit)) Multi.Add(Selected);
+                if (Multi.Contains(hit)) { Multi.Remove(hit); Selected = Multi.LastOrDefault(); if (Multi.Count == 1) Multi.Clear(); SelectedZoom = null; Fire(SelectionChanged); Invalidate(); return; }
+                if (Multi.Count > 0) Multi.Add(hit); z = null;
+            }
+            else if (Multi.Count > 1 && Multi.Contains(hit) && e.Button == MouseButtons.Left) collapseOnUp = true;      // a plain click on one of several: a drag moves them all, a click alone chooses just it
+            else if (!(Multi.Count > 1 && Multi.Contains(hit))) Multi.Clear();
             Selected = hit; SelectedZoom = z; Fire(SelectionChanged); Invalidate();
             if (e.Button == MouseButtons.Right) { if (ClipMenu != null) ClipMenu(hit, PointToScreen(e.Location)); return; }
             if (Project.Tracks[hitTrack].Lock) return;
@@ -418,6 +442,7 @@ namespace SnapLite
             if (z != null) { dragMode = zpart == 0 ? Drag.ZoomStart : zpart == 1 ? Drag.ZoomEnd : Drag.Zoom; dragZoom = z; origAt = z.At; origZLen = z.Len; return; }
             int edgeW = Dpi.S(7);
             dragMode = e.X - r.Left <= edgeW && r.Width > edgeW * 3 ? Drag.TrimL : r.Right - e.X <= edgeW && r.Width > edgeW * 3 ? Drag.TrimR : Drag.Move;
+            if (Multi.Count > 1) { dragMode = Drag.Move; groupStarts = Multi.Where(o => Project.TrackOf(o) != null && !Project.TrackOf(o).Lock).ToDictionary(o => o, o => o.Start); if (!groupStarts.ContainsKey(hit)) groupStarts = null; }      // several chosen: they move together, by the same amount
             if (holding && dragMode == Drag.TrimL) dragMode = Drag.HoldL; else if (holding && dragMode == Drag.TrimR) dragMode = Drag.HoldR;
         }
         void DoSeek(double t) { MoveTime(t); if (Seek != null) Seek(t); }
@@ -456,6 +481,16 @@ namespace SnapLite
             moved = true;
             switch (dragMode)
             {
+                case Drag.Marquee:
+                {
+                    int x1 = Math.Max(HeaderW, Math.Min(downAt.X, e.X)), x2 = Math.Max(downAt.X, e.X), y1 = Math.Max(RulerH, Math.Min(downAt.Y, e.Y)), y2 = Math.Max(downAt.Y, e.Y);
+                    marquee = new Rectangle(x1, y1, Math.Max(1, x2 - x1), Math.Max(1, y2 - y1));
+                    if (marqueeKeep == null) marqueeKeep = (ModifierKeys & Keys.Control) != 0 ? SelectedClips : new List<VClip>();
+                    Multi.Clear(); foreach (var c in marqueeKeep) Multi.Add(c);
+                    for (int ti2 = 0; ti2 < Project.Tracks.Count; ti2++) foreach (var c in Project.Tracks[ti2].Clips) if (!Multi.Contains(c) && ClipRect(ti2, c).IntersectsWith(marquee)) Multi.Add(c);
+                    Selected = Multi.LastOrDefault(); if (Multi.Count == 1) Multi.Clear();
+                    break;
+                }
                 case Drag.Scroll: { var a = Area; double vis = a.Width / Pps, total = Math.Max(vis, Project.Duration + 5); var th = ThumbRect(); scrollX = Math.Max(0, Math.Min(MaxScroll, origScroll + (e.X - scrollGrab) * (total - vis) / Math.Max(1, a.Width - th.Width))); break; }
                 case Drag.Playhead: DoSeek(Snap(t, null, false)); break;
                 case Drag.RangeNew: { double s = Snap(t, null, false); SelB = Math.Max(SelA, s); if (s < SelA) { SelB = SelA; SelA = s; dragMode = Drag.RangeA; } break; }
@@ -485,6 +520,12 @@ namespace SnapLite
                 case Drag.Move:
                 {
                     double ns = Math.Max(0, t - grabOffset); ns = Snap(ns, dragClip, true, dragClip.Length);
+                    if (groupStarts != null)
+                    {
+                        double d = ns - origStart; d = Math.Max(d, -groupStarts.Values.Min());      // none goes before the start
+                        foreach (var kv in groupStarts) kv.Key.Start = kv.Value + d;
+                        break;
+                    }
                     dragClip.Start = ns;
                     int ti = TrackAt(e.Y); if (ti >= 0 && ti != dragTrack && !Project.Tracks[ti].Lock) { Project.Tracks[dragTrack].Clips.Remove(dragClip); Project.Tracks[ti].Clips.Add(dragClip); dragTrack = ti; }
                     break;
@@ -532,7 +573,21 @@ namespace SnapLite
         protected override void OnMouseUp(MouseEventArgs e)
         {
             var mode = dragMode; dragMode = Drag.None;
-            if (mode == Drag.Move && moved)
+            if (mode == Drag.Marquee) { marquee = Rectangle.Empty; marqueeKeep = null; if (moved) Fire(SelectionChanged); Invalidate(); return; }
+            if (mode == Drag.Move && !moved && collapseOnUp) { Multi.Clear(); Fire(SelectionChanged); }
+            if (mode == Drag.Move && moved && groupStarts != null)
+            {
+                // a moved clip that now overlaps one that stayed goes on a new track above its own (the moved ones from one track together)
+                var moving = groupStarts.Keys.ToList();
+                foreach (var tr0 in Project.Tracks.ToList())
+                {
+                    var clash = tr0.Clips.Where(c => moving.Contains(c) && tr0.Clips.Any(o => !moving.Contains(o) && o.Start < c.End - 0.001 && o.End > c.Start + 0.001)).ToList();
+                    if (clash.Count == 0) continue;
+                    var nt = new VTrack { Name = "Track " + (Project.Tracks.Count + 1) }; foreach (var c in clash) { tr0.Clips.Remove(c); nt.Clips.Add(c); }
+                    Project.Tracks.Insert(Project.Tracks.IndexOf(tr0) + 1, nt);
+                }
+            }
+            else if (mode == Drag.Move && moved)
             {
                 // two clips cannot share a stretch of one track: an overlapping clip goes on a new track above
                 var tr = Project.Tracks[dragTrack];
@@ -544,7 +599,7 @@ namespace SnapLite
             if (moved && Edits(mode)) Fire(Changed);
             if ((mode == Drag.RangeNew || mode == Drag.RangeA || mode == Drag.RangeB) && SelB - SelA < 0.05) SelA = SelB = -1;
             if (mode == Drag.RangeNew || mode == Drag.RangeA || mode == Drag.RangeB) Fire(SelectionChanged);
-            dragClip = null; dragZoom = null; Invalidate();
+            dragClip = null; dragZoom = null; groupStarts = null; Invalidate();
         }
         protected override void OnMouseDoubleClick(MouseEventArgs e) { if (e.Y > RulerH && e.X > HeaderW && Selected != null) DoSeek(XToTime(e.X)); }
 

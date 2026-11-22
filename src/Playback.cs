@@ -1,4 +1,4 @@
-// Playing the project smoothly. What the project looks like at a moment never depends on anything but that moment, so the pictures can be drawn
+﻿// Playing the project smoothly. What the project looks like at a moment never depends on anything but that moment, so the pictures can be drawn
 // AHEAD of time, in any order, on several worker threads (each with its own copies of the video's pictures: a picture object cannot be used by two
 // threads at once). A presenter thread, on a 1 ms timer, shows each one the moment the sound reaches its time, dropping any that came too late, so a
 // slow picture never holds up the ones after it, and the window itself (menus, buttons, the timeline) does no drawing work and stays responsive.
@@ -40,6 +40,10 @@ namespace SnapLite
         [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, uint rop);
         IntPtr memDc;
         public const int Fps = 30;
+        public const int MaxW = 1600;      // playing pictures are drawn no wider than this (the video's preview pictures are 1280 across): a window of 4K size then costs no more to play than a small one; the picture is stretched when shown
+        [DllImport("gdi32.dll")] static extern bool StretchBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, int sw, int sh, uint rop);
+        [DllImport("gdi32.dll")] static extern int SetStretchBltMode(IntPtr hdc, int mode);
+        static bool SameShape(Dib d, RectangleF fr) { return d != null && fr.Width > 1 && fr.Height > 1 && Math.Abs(d.W / (double)d.Ht - fr.Width / fr.Height) < 0.01 * d.W / (double)d.Ht + 0.004; }
         [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
         [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
         readonly VProject p; readonly double from; readonly int lastK, w, h; readonly Func<double> clock; const int Ahead = 10;      // pictures made ahead of the one on screen
@@ -126,7 +130,7 @@ namespace SnapLite
         }
 
         // is the picture on screen the size the canvas shows it at (so it can be copied as it is)
-        public bool Fits(RectangleF fr) { lock (drawLock) return current != null && Math.Abs(current.W - fr.Width) < 1.5 && Math.Abs(current.Ht - fr.Height) < 1.5; }
+        public bool Fits(RectangleF fr) { lock (drawLock) return current != null && (SameShape(current, fr) || (Math.Abs(current.W - fr.Width) < 1.5 && Math.Abs(current.Ht - fr.Height) < 1.5)); }
         // draw the picture on screen now (false: none yet), where the project's frame is on the canvas
         public bool Draw(Graphics g, RectangleF fr)
         {
@@ -138,6 +142,13 @@ namespace SnapLite
                     // the same size as shown: a GDI copy of the picture's memory, with no conversion and no blending
                     var hdc = g.GetHdc();
                     try { if (memDc == IntPtr.Zero) memDc = CreateCompatibleDC(hdc); var old = SelectObject(memDc, current.H); BitBlt(hdc, (int)Math.Round(fr.X), (int)Math.Round(fr.Y), current.W, current.Ht, memDc, 0, 0, 0x00CC0020); SelectObject(memDc, old); }
+                    finally { g.ReleaseHdc(hdc); }
+                }
+                else if (SameShape(current, fr))
+                {
+                    // a larger window than the pictures: stretched by GDI (half-tone mode, about 10 ms for a 4K window where GDI+ takes 40 or more)
+                    var hdc = g.GetHdc();
+                    try { if (memDc == IntPtr.Zero) memDc = CreateCompatibleDC(hdc); var old = SelectObject(memDc, current.H); SetStretchBltMode(hdc, 4); StretchBlt(hdc, (int)Math.Round(fr.X), (int)Math.Round(fr.Y), (int)Math.Round(fr.Width), (int)Math.Round(fr.Height), memDc, 0, 0, current.W, current.Ht, 0x00CC0020); SelectObject(memDc, old); }
                     finally { g.ReleaseHdc(hdc); }
                 }
                 else { g.InterpolationMode = InterpolationMode.HighQualityBilinear; g.DrawImage(current.Bmp, fr); }      // the window was resized while playing: scaled until it is played again

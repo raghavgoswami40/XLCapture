@@ -24,23 +24,49 @@ namespace SnapLite
         readonly ToolTip tips = new ToolTip { ShowAlways = true };
         readonly List<string> undo = new List<string>(), redo = new List<string>(); bool dirty; DateTime lastPush; string lastPushKey;
         readonly PreviewFrames frames = new PreviewFrames(); bool playing; WavePlayer audio; Playback play; double playFrom; long mixedFrames; double uiT; int uiPending;
-        volatile bool mediaChanged; List<VClip> clipboard = new List<VClip>();
+        volatile bool mediaChanged; List<VClip> clipboard = new List<VClip>(); List<int> clipboardTracks = new List<int>();
 
         // ------------------------------------------------------------ opening
         public static VideoEditorForm OpenVideo(string path)
         {
             VideoEditorForm f = null;
-            Native.WithDpi(false, delegate { f = new VideoEditorForm(); f.Show(); });
+            Native.WithDpi(false, delegate { f = new VideoEditorForm(); f.PlaceOnPointerScreen(); f.Show(); });
             f.StartWith(path); f.Activate(); return f;
+        }
+        // an empty video editor: videos (and pictures and sound) are dragged onto it from File Explorer, or added with Import media
+        public static VideoEditorForm OpenBlank()
+        {
+            VideoEditorForm f = null;
+            Native.WithDpi(false, delegate { f = new VideoEditorForm(); f.PlaceOnPointerScreen(); f.Show(); });
+            f.Activate(); return f;
         }
         public static VideoEditorForm OpenProject(string path)
         {
             VideoEditorForm f = null;
-            Native.WithDpi(false, delegate { f = new VideoEditorForm(); f.Show(); });
+            Native.WithDpi(false, delegate { f = new VideoEditorForm(); f.PlaceOnPointerScreen(); f.Show(); });
             try { f.LoadProject(VProject.Load(path)); } catch (Exception ex) { MessageBox.Show(f, "The project could not be opened: " + ex.Message, "XL-Capture Video Editor"); }
             f.Activate(); return f;
         }
 
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)] struct MONINFO { public int cbSize; public int ml, mt, mr, mb, wl, wt, wr, wb; public int flags; }
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool GetCursorPos(out Point p);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(Point p, int flags);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref MONINFO i);
+        // the window opens in the middle of the monitor the pointer is on (where the file was double-clicked, or the menu used), fitting inside it.
+        // Worked out in the window's own DPI mode, so the monitor's numbers and the window's are in the same units (CenterScreen got this wrong on a
+        // set of monitors with different scales, and put the window on another monitor).
+        void PlaceOnPointerScreen()
+        {
+            try
+            {
+                Point cp; if (!GetCursorPos(out cp)) return; var mi = new MONINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf(typeof(MONINFO)) };
+                if (!GetMonitorInfo(MonitorFromPoint(cp, 2), ref mi)) return;
+                var wa = Rectangle.FromLTRB(mi.wl, mi.wt, mi.wr, mi.wb); if (wa.Width < 200 || wa.Height < 200) return;
+                int w = Math.Min(Width, wa.Width - 20), h = Math.Min(Height, wa.Height - 20);
+                StartPosition = FormStartPosition.Manual; Bounds = new Rectangle(wa.Left + (wa.Width - w) / 2, wa.Top + (wa.Height - h) / 2, w, h);
+            }
+            catch { }
+        }
         public VideoEditorForm()
         {
             Open.Add(this);
@@ -150,6 +176,7 @@ namespace SnapLite
                 TlBtn(Ic.Undo, "Undo (Ctrl+Z)", delegate { Undo(); }), TlBtn(Ic.Redo, "Redo (Ctrl+Y)", delegate { Redo(); }), null,
                 TlBtn(Ic.Cut, "Cut (Ctrl+X)", delegate { CopySel(true); }), TlBtn(Ic.Copy, "Copy (Ctrl+C)", delegate { CopySel(false); }), TlBtn(Ic.Open, "Paste at the playhead (Ctrl+V)", delegate { Paste(); }), null,
                 TlText("Split", Ic.Line, "Split the selected clip (or every clip) at the playhead (S)", delegate { Split(); }),
+                TlText("Join", Ic.Move, "Join the chosen clips end to end, back into one clip where they were split from one (Ctrl+J). With one clip chosen, it joins the next clip on its track.", delegate { Join(); }),
                 TlText("Delete", Ic.Trash, "Delete the selected clip, or the green-to-red range on every track (Delete)", delegate { DeleteSel(false); }),
                 TlText("Ripple delete", Ic.Trash, "Delete and close the gap (Ctrl+Delete)", delegate { DeleteSel(true); }), null,
                 TlBtn(Ic.ZoomOut, "Zoom the timeline out (Ctrl+Shift+-)", delegate { timeline.ZoomBy(1 / 1.3, timeline.Time); SyncZoomBar(); })
@@ -194,9 +221,11 @@ namespace SnapLite
                 Push("text"); c.Runs = runs; c.Text = VRender.PlainOf(runs); Changed();
             };
             MediaStore.Changed += OnMediaChanged;
-            var poll = new Timer { Interval = 400 }; poll.Tick += delegate { if (mediaChanged) { mediaChanged = false; timeline.Invalidate(); canvas.Invalidate(); if (tool == "media") BuildTool(); UpdateTime(); } }; poll.Start();
+            var poll = new Timer { Interval = 400 }; poll.Tick += delegate { if (mediaChanged) { mediaChanged = false; timeline.Invalidate(); canvas.Invalidate(); if (tool == "media") RefreshMediaBin(); UpdateTime(); } }; poll.Start();
             FormClosing += delegate(object s, FormClosingEventArgs e) { if (!ConfirmClose()) e.Cancel = true; };
-            FormClosed += delegate { StopPlay(); MediaStore.Changed -= OnMediaChanged; poll.Dispose(); frames.Dispose(); Open.Remove(this); };
+            soundIdle.Tick += delegate { if (!playing) CloseSound(); else soundIdle.Stop(); };
+            Shown += delegate { SoundDevice(); soundIdle.Start(); };      // ready before the first Play
+            FormClosed += delegate { StopPlay(); CloseSound(); soundIdle.Dispose(); MediaStore.Changed -= OnMediaChanged; poll.Dispose(); frames.Dispose(); Open.Remove(this); };
             AllowDrop = true;
             DragEnter += delegate(object s, DragEventArgs e) { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
             DragDrop += delegate(object s, DragEventArgs e) { if (e.Data.GetDataPresent(DataFormats.FileDrop)) foreach (var f in (string[])e.Data.GetData(DataFormats.FileDrop)) AddToBin(f); };
@@ -241,7 +270,7 @@ namespace SnapLite
                 mi("Zoom the timeline in", "Ctrl+Shift+=", delegate { timeline.ZoomBy(1.3, timeline.Time); SyncZoomBar(); }), mi("Zoom the timeline out", "Ctrl+Shift+-", delegate { timeline.ZoomBy(1 / 1.3, timeline.Time); SyncZoomBar(); }),
                 mi("Fit the timeline", "Ctrl+Shift+7", delegate { timeline.ZoomToFit(); SyncZoomBar(); }), new ToolStripSeparator(),
                 mi("Canvas: fit", null, delegate { fitBox.SelectedIndex = 0; }), mi("Canvas: 100%", null, delegate { fitBox.SelectedItem = "100%"; }), new ToolStripSeparator(), ThemeSwitch.MenuItem() }));
-            ms.Items.Add(dd("&Help", new ToolStripItem[] { mi("Keyboard shortcuts", null, delegate { Shortcuts(); }) }));
+            ms.Items.Add(dd("&Help", new ToolStripItem[] { mi("Keyboard shortcuts", null, delegate { Shortcuts(); }), mi("Check for updates...", null, delegate { Updates.CheckNow(this); }), mi("Open the App Hub", null, delegate { Updates.OpenAppHub(); }) }));
             return ms;
         }
 
@@ -261,7 +290,7 @@ namespace SnapLite
         }
         void LoadProject(VProject p)
         {
-            StopPlay(); project = p; timeline.Project = p; timeline.Selected = null; timeline.SelectedZoom = null; canvas.Selected = null; canvas.SelectedZoom = null; timeline.SelA = timeline.SelB = -1;
+            StopPlay(); project = p; timeline.Project = p; timeline.Multi.Clear(); timeline.Selected = null; timeline.SelectedZoom = null; canvas.Selected = null; canvas.SelectedZoom = null; timeline.SelA = timeline.SelB = -1;
             if (p.Tracks.Count == 0) p.Tracks.Add(new VTrack { Name = "Track 1" });
             foreach (var f in p.Media.Concat(p.AllClips.Where(c => c.HasMedia).Select(c => c.File)).Distinct().ToList()) { if (!p.Media.Contains(f)) p.Media.Add(f); MediaStore.Get(f); }
             undo.Clear(); redo.Clear(); dirty = false; SetTime(0, false); BuildTool(); BuildProps(); UpdateTitle(); timeline.ZoomToFit(); SyncZoomBar();
@@ -284,7 +313,7 @@ namespace SnapLite
         }
         void Restore(string json)
         {
-            var p = VProject.FromJson(json); p.Path = project.Path; project = p; timeline.Project = p;
+            var p = VProject.FromJson(json); p.Path = project.Path; project = p; timeline.Project = p; timeline.Multi.Clear();
             timeline.Selected = null; timeline.SelectedZoom = null; canvas.Selected = null; canvas.SelectedZoom = null; frames.Trim(p);
             MarkDirty(); BuildProps(); timeline.Invalidate(); canvas.Invalidate(); UpdateTime();
         }
@@ -294,6 +323,7 @@ namespace SnapLite
         {
             foreach (var t in project.Tracks) t.Clips.Sort((a, b) => a.Start.CompareTo(b.Start));
             if (timeline.Selected != null && project.TrackOf(timeline.Selected) == null) { timeline.Selected = null; canvas.Selected = null; }
+            timeline.Multi.RemoveAll(c => project.TrackOf(c) == null); if (timeline.Multi.Count == 1) timeline.Multi.Clear();
             frames.Trim(project); MarkDirty(); timeline.Invalidate(); canvas.Invalidate(); BuildProps(); UpdateTime();
         }
         void Say(string s) { status.Text = s; }
@@ -446,6 +476,14 @@ namespace SnapLite
             double s, cx, cy; VRender.ZoomAt(c, local, out s, out cx, out cy);
             var z = new VZoom { At = zAt, Len = zEnd - zAt, Scale = s, Cx = cx, Cy = cy }; c.Zooms.Add(z); c.Zooms.Sort((a, b) => a.At.CompareTo(b.At)); return z;
         }
+        // media still being read (its pictures, its sound) changes only how its tile looks: the tiles are redrawn, and the panel is built again only when the
+        // list of media itself changes (rebuilding it every few tenths of a second while a video loaded made the whole panel, Import media included, blink)
+        string mediaBinShown;
+        void RefreshMediaBin()
+        {
+            if (string.Join("|", project.Media) != mediaBinShown) { BuildTool(); return; }
+            foreach (Control c in toolFlow.Controls) if (c is MediaTile) c.Invalidate();
+        }
         void BuildTool()
         {
             zoomBox = null;
@@ -457,6 +495,7 @@ namespace SnapLite
             {
                 case "media":
                 {
+                    mediaBinShown = string.Join("|", project.Media);
                     Head("Media bin", w); Note("Drag onto the timeline, or double-click to add it at the playhead.", w);
                     var b = new FlatButton("Import media...", false) { Icon = Ic.Plus, Size = new Size(w, Dpi.S(36)) }; b.Click += delegate { ImportMedia(); }; toolFlow.Controls.Add(b); toolFlow.SetFlowBreak(b, true);
                     foreach (var f in project.Media) toolFlow.Controls.Add(new MediaTile(f, (w - Dpi.S(18)) / 2, this));
@@ -629,7 +668,7 @@ namespace SnapLite
                 }
             }
         }
-        void Select(VClip c) { timeline.Selected = c; timeline.SelectedZoom = null; timeline.SelTrans = null; canvas.Selected = c; canvas.SelectedZoom = null; timeline.EnsureClipVisible(c); }
+        void Select(VClip c) { timeline.Multi.Clear(); timeline.Selected = c; timeline.SelectedZoom = null; timeline.SelTrans = null; canvas.Selected = c; canvas.SelectedZoom = null; timeline.EnsureClipVisible(c); }
         // the canvas tools: Select, or draw a Box, or place a Slide-in callout
         void SetCanvasTool(string key)
         {
@@ -676,11 +715,60 @@ namespace SnapLite
             }
             Changed(); Say("Split at " + VTimeline.Clock(t) + ".");
         }
+        // Join: the chosen clips go end to end on the first one's track, in time order. Two parts of one video that were split apart (the second starting in the video
+        // where the first ends) become one clip again. With one clip chosen, it is joined with the next clip on its track.
+        void Join()
+        {
+            var sel = timeline.SelectedClips.OrderBy(c => c.Start).ToList();
+            if (sel.Count == 1)
+            {
+                var tr1 = project.TrackOf(sel[0]); var next = tr1 == null ? null : tr1.Clips.Where(o => !ReferenceEquals(o, sel[0]) && o.Start >= sel[0].End - 0.001).OrderBy(o => o.Start).FirstOrDefault();
+                if (next == null) { Say("There is no clip after this one on its track. Ctrl+click another clip to join them."); return; }
+                sel.Add(next);
+            }
+            if (sel.Count < 2) { Say("Choose the clips to join: click one, then Ctrl+click the others."); return; }
+            if (sel.Any(c => project.TrackOf(c) == null || project.TrackOf(c).Lock)) { Say("Clips on a locked track cannot be joined."); return; }
+            Push("join"); var track = project.TrackOf(sel[0]); var prev = sel[0]; int merged = 0;
+            foreach (var c in sel.Skip(1))
+            {
+                project.TrackOf(c).Clips.Remove(c); c.Start = prev.End;
+                // whatever is in the way on the track moves later, to make room
+                var inWay = track.Clips.Where(o => !ReferenceEquals(o, prev) && o.Start < c.End - 0.001 && o.End > c.Start + 0.001).ToList();
+                if (inWay.Count > 0) { double push = c.End - inWay.Min(o => o.Start); foreach (var o in track.Clips.Where(o => !ReferenceEquals(o, prev) && o.Start >= prev.End - 0.001)) o.Start += push; }
+                if (Mergeable(prev, c)) { MergeInto(prev, c); merged++; }
+                else { track.Clips.Add(c); prev = c; }
+            }
+            project.Tracks.RemoveAll(t => t.Clips.Count == 0 && project.Tracks.Count > 1 && !ReferenceEquals(t, track));
+            Select(sel[0]); Changed();
+            Say(merged == sel.Count - 1 ? "Joined into one clip." : merged > 0 ? "Joined: " + merged + " joined into one, the rest put end to end." : "Put end to end. (Only parts of one video that were split apart become one clip.)");
+        }
+        // two parts of one video, the second carrying on where the first stops
+        static bool Mergeable(VClip a, VClip b)
+        {
+            return a.Kind == VKind.Media && b.Kind == VKind.Media && string.Equals(a.File, b.File, StringComparison.OrdinalIgnoreCase) && Math.Abs(a.Speed - b.Speed) < 0.001
+                && a.HoldEnd <= 0.001 && b.HoldStart <= 0.001 && Math.Abs(b.In - (a.In + a.PlayLen * a.Speed)) < 0.06 && Math.Abs(a.Volume - b.Volume) < 0.001;
+        }
+        static void MergeInto(VClip a, VClip b)
+        {
+            double off = a.Length;
+            // the zoom Split adds to the start of the second part (the zoom carried on) is not needed once they are one
+            foreach (var z in b.Zooms) { if (z.At <= 0.001 && z.Len <= 0.001) continue; var y = z.Copy(); y.At += off; a.Zooms.Add(y); }
+            foreach (var m in b.Moves) { var y = m.Copy(); y.At += off; a.Moves.Add(y); }
+            a.Length += b.Length; a.HoldEnd = b.HoldEnd; a.TransOut = b.TransOut; a.TransOutLen = b.TransOutLen; a.TransOutSpan = b.TransOutSpan; a.FadeOut = b.FadeOut;
+        }
         void DeleteSel(bool ripple)
         {
             if (timeline.SelA >= 0 && timeline.SelB > timeline.SelA) { DeleteRange(timeline.SelA, timeline.SelB); return; }
             if (timeline.SelTrans != null && project.TrackOf(timeline.SelTrans) != null) { Push("trans"); VTrans.Remove(project, timeline.SelTrans, timeline.SelTransStart); timeline.SelTrans = null; Changed(); Say("Transition removed."); return; }
             if (timeline.SelectedZoom != null && timeline.Selected != null) { Push("zoom"); timeline.Selected.Zooms.Remove(timeline.SelectedZoom); timeline.SelectedZoom = null; canvas.SelectedZoom = null; Changed(); return; }
+            if (timeline.Multi.Count > 1)
+            {
+                // several chosen: each goes (with Ctrl, the clips after it on its track close up), the last first so the shifts add up right
+                var list = timeline.Multi.Where(o => project.TrackOf(o) != null && !project.TrackOf(o).Lock).OrderByDescending(o => o.Start).ToList(); if (list.Count == 0) return;
+                Push("delete");
+                foreach (var o in list) { var otr = project.TrackOf(o); otr.Clips.Remove(o); if (ripple) foreach (var q in otr.Clips.Where(q => q.Start >= o.End - 0.001)) q.Start -= o.Length; }
+                timeline.Multi.Clear(); timeline.Selected = null; canvas.Selected = null; Changed(); Say(list.Count + " clips deleted."); return;
+            }
             var c = timeline.Selected; if (c == null) { Say("Select a clip, or Shift+drag on the ruler to choose a range."); return; }
             var tr = project.TrackOf(c); if (tr == null || tr.Lock) return;
             Push("delete"); tr.Clips.Remove(c);
@@ -712,15 +800,27 @@ namespace SnapLite
         }
         void CopySel(bool cut)
         {
-            var c = timeline.Selected; if (c == null) { Say("Select a clip first."); return; }
-            clipboard = new List<VClip> { c.Copy() };
-            if (cut) { var tr = project.TrackOf(c); if (tr != null && !tr.Lock) { Push("cut"); tr.Clips.Remove(c); timeline.Selected = null; canvas.Selected = null; Changed(); } }
-            else Say("Copied.");
+            var list = timeline.SelectedClips.OrderBy(o => o.Start).ToList(); if (list.Count == 0) { Say("Select a clip first."); return; }
+            clipboard = list.Select(o => o.Copy()).ToList(); clipboardTracks = list.Select(o => project.Tracks.IndexOf(project.TrackOf(o))).ToList();
+            if (cut)
+            {
+                var gone = list.Where(o => project.TrackOf(o) != null && !project.TrackOf(o).Lock).ToList();
+                if (gone.Count > 0) { Push("cut"); foreach (var o in gone) project.TrackOf(o).Clips.Remove(o); timeline.Multi.Clear(); timeline.Selected = null; canvas.Selected = null; Changed(); }
+            }
+            else Say(list.Count > 1 ? list.Count + " clips copied." : "Copied.");
         }
         void Paste()
         {
             if (clipboard.Count == 0) { Say("Copy a clip first."); return; }
-            Push("paste"); var c = clipboard[0].Copy(); c.Start = timeline.Time;
+            Push("paste");
+            if (clipboard.Count > 1)
+            {
+                // several: from the playhead, as far apart as they were, each on the track it came from where there is room
+                double first = clipboard.Min(o => o.Start); var added = new List<VClip>();
+                for (int i = 0; i < clipboard.Count; i++) { var o = clipboard[i].Copy(); o.Start = timeline.Time + (clipboard[i].Start - first); Place(o, i < clipboardTracks.Count ? clipboardTracks[i] : -1); added.Add(o); }
+                Select(added[added.Count - 1]); foreach (var o in added) timeline.Multi.Add(o); Changed(); return;
+            }
+            var c = clipboard[0].Copy(); c.Start = timeline.Time;
             var tr = timeline.Selected != null ? project.TrackOf(timeline.Selected) : null; Place(c, tr == null ? -1 : project.Tracks.IndexOf(tr)); Select(c); Changed();
         }
 
@@ -728,6 +828,7 @@ namespace SnapLite
         {
             var m = new ContextMenuStrip { Renderer = new ThemeRenderer(), Font = Theme.Body(9.5f) };
             m.Items.Add("Split at the playhead", null, delegate { Split(); });
+            m.Items.Add(timeline.Multi.Count > 1 ? "Join the chosen clips" : "Join with the next clip", null, delegate { Join(); });
             m.Items.Add("Copy", null, delegate { CopySel(false); }); m.Items.Add("Cut", null, delegate { CopySel(true); }); m.Items.Add("Duplicate", null, delegate { CopySel(false); Paste(); });
             m.Items.Add("Delete", null, delegate { DeleteSel(false); }); m.Items.Add("Ripple delete", null, delegate { DeleteSel(true); });
             m.Items.Add(new ToolStripSeparator());
@@ -788,7 +889,19 @@ namespace SnapLite
             foreach (Control c in propFlow.Controls.Cast<Control>().ToList()) c.Dispose();
             propFlow.Controls.Clear();
             int w = props.Width - Dpi.S(46); var c0 = timeline.Selected; var z = timeline.SelectedZoom;
-            if (c0 != null && z != null && c0.Zooms.Contains(z))
+            if (timeline.Multi.Count > 1)
+            {
+                var many = timeline.Multi.ToList();
+                PHead(many.Count + " clips chosen", w);
+                PNote("Drag any of them on the timeline to move them all together. Ctrl+click a clip to add it or take it out; drag a box on an empty part of the tracks to choose the clips it touches.", w);
+                PButton("Join them", w, delegate { Join(); });
+                PButton("Delete them", w, delegate { DeleteSel(false); }); PButton("Delete them and close the gaps", w, delegate { DeleteSel(true); });
+                PSub("All of them", w);
+                Num("Opacity %", many.Average(o => o.Opacity) * 100, 0, 100, 0, v => many.ForEach(o => o.Opacity = v / 100), w);
+                double moved = 0; Num("Move later by (s)", 0, -3600, 3600, 2, v => { double d = Math.Max(v - moved, -many.Min(o => o.Start)); many.ForEach(o => o.Start += d); moved += d; }, w);      // the box shows the whole move so far
+                PNote("Move later by moves all of them at once; use a minus number to move them earlier.", w);
+            }
+            else if (c0 != null && z != null && c0.Zooms.Contains(z))
             {
                 PHead("Zoom-n-Pan", w); PNote("Drag the frame on the canvas to choose what the zoom shows. Drag its arrow on the timeline to change when.", w);
                 Num("Zoom %", z.Scale * 100, 100, 800, 0, v => z.Scale = v / 100, w); Num("Centre across %", z.Cx * 100, 0, 100, 0, v => z.Cx = v / 100, w); Num("Centre down %", z.Cy * 100, 0, 100, 0, v => z.Cy = v / 100, w);
@@ -917,7 +1030,7 @@ namespace SnapLite
         }
         void PHead(string text, int w) { propFlow.Controls.Add(new Label { Text = text, Font = Theme.Semi(11f), ForeColor = Theme.Ink, AutoSize = false, Size = new Size(w, Dpi.S(30)), TextAlign = ContentAlignment.MiddleLeft, UseMnemonic = false }); }
         void PSub(string text, int w) { propFlow.Controls.Add(new Label { Text = text, Font = Theme.Semi(9.5f), ForeColor = Theme.AccentDark, AutoSize = false, Size = new Size(w, Dpi.S(30)), TextAlign = ContentAlignment.BottomLeft, Margin = Dpi.P(0, 8, 0, 2), UseMnemonic = false }); }
-        void PNote(string text, int w) { var l = new Label { Text = text, Font = Theme.Body(8.5f), ForeColor = Theme.Slate, AutoSize = false, UseMnemonic = false, Margin = Dpi.P(0, 0, 0, 6) }; l.Size = new Size(w, TextRenderer.MeasureText(text, l.Font, new Size(w, 2000), TextFormatFlags.WordBreak).Height + Dpi.S(4)); propFlow.Controls.Add(l); }
+        void PNote(string text, int w) { var l = new Label { Text = text, Font = Theme.Body(8.5f), ForeColor = Theme.Slate, AutoSize = false, UseMnemonic = false, Margin = Dpi.P(0, 0, 0, 6) }; int th = 0; foreach (var para in text.Split((char)10)) th += TextRenderer.MeasureText(para.Length == 0 ? " " : para, l.Font, new Size(w, 2000), TextFormatFlags.WordBreak).Height; l.Size = new Size(w, th + Dpi.S(4)); propFlow.Controls.Add(l); }
         void PButton(string text, int w, EventHandler click) { var b = new FlatButton(text, false) { Size = new Size(w, Dpi.S(34)), Font = Theme.Body(9f), Margin = Dpi.P(0, 4, 0, 4) }; b.Click += click; propFlow.Controls.Add(b); }
         Panel Row(string label, int w, Control input)
         {
@@ -984,12 +1097,13 @@ namespace SnapLite
             play = new Playback(snap, from, rw, rh, delegate { var w = wp; double s = started.Elapsed.TotalSeconds; if (w == null) return s; double e = w.Position; return e <= 0 && s > 0.3 ? s : e; });
             play.Presented += OnPresented; play.Ended += OnPlayEnded;
             play.Start(); play.WaitReady(800);      // the first pictures are drawn before the sound starts
-            wp = new WavePlayer(delegate(float[] buf, int n)
+            WaitForSound(snap, 2000);      // a video just opened may still be having its sound read: wait a moment rather than play the start silent
+            wp = SoundDevice();
+            if (wp != null) wp.Restart(delegate(float[] buf, int n)
             {
                 lock (this) { VRender.Mix(snap, from + mixedFrames / (double)AudioDecoder.Rate, buf, n); mixedFrames += n; }
                 return n;
             });
-            if (!wp.Start()) wp = null;
             audio = wp; started.Restart(); play.StartPresenting();
         }
         // a new picture is on screen (called on the presenter thread): the playhead, the time and the canvas follow on the window's own thread, once for however many arrived
@@ -1026,8 +1140,23 @@ namespace SnapLite
         {
             if (!playing) return; playing = false; canvas.Live = null;
             var pb = play; play = null; if (pb != null) { pb.Presented -= OnPresented; pb.Ended -= OnPlayEnded; pb.Dispose(); }      // the pictures first: its threads read the sound's position
-            if (audio != null) { audio.Dispose(); audio = null; }
+            if (audio != null) { audio.Restart(null); audio = null; soundIdle.Stop(); soundIdle.Start(); }      // silent at once; the device stays open a while for the next Play
             playBtn.Icon = Ic.Play; playBtn.AccessibleName = "Play"; playBtn.Invalidate(); canvas.Invalidate();
+        }
+        // The sound device is opened once and kept open (playing silence) while the editor is being used: opening one can take a moment, and a Bluetooth or USB
+        // headset can take a second or more to wake, which is the start of the sound being lost. It is closed after a minute without playing.
+        WavePlayer soundDev; readonly Timer soundIdle = new Timer { Interval = 60000 };
+        WavePlayer SoundDevice()
+        {
+            soundIdle.Stop();
+            if (soundDev == null) { var d = new WavePlayer(null); if (d.Start()) soundDev = d; }
+            return soundDev;
+        }
+        void CloseSound() { soundIdle.Stop(); if (soundDev != null) { soundDev.Dispose(); soundDev = null; } }
+        static void WaitForSound(VProject p, int ms)
+        {
+            var waiting = p.AllClips.Where(c => c.Kind == VKind.Media).Select(c => MediaStore.Get(c.File)).Where(m => m != null && m.HasAudio).Distinct().ToList();
+            var sw = Stopwatch.StartNew(); while (waiting.Any(m => !m.SoundDone) && sw.ElapsedMilliseconds < ms) System.Threading.Thread.Sleep(10);
         }
         void StepFrame(int dir) { if (playing) StopPlay(); SetTime(Math.Max(0, Math.Round(timeline.Time * project.Fps + dir) / project.Fps), false); }
         void JumpClip(int dir)
@@ -1107,6 +1236,15 @@ namespace SnapLite
         internal void SelectForTest(VClip c, VZoom z) { canvas.EndEdit(true); Select(c); timeline.SelectedZoom = z; canvas.SelectedZoom = z; BuildProps(); timeline.Invalidate(); canvas.Invalidate(); }
         internal void ToolForTest(string k) { SetTool(k); }
         internal void SplitForTest() { Split(); }
+        internal Control ImportButtonForTest { get { return toolFlow.Controls.OfType<FlatButton>().FirstOrDefault(); } }
+        internal VTimeline TimelineForTest { get { return timeline; } } internal void JoinForTest() { Join(); } internal void DeleteForTest(bool ripple) { DeleteSel(ripple); }
+        // the kept-open sound device: after Restart its position starts again from 0 at once, and moves on (no waiting for what was queued before)
+        internal string SoundRestartProbe()
+        {
+            var d = SoundDevice(); if (d == null) return "SOUND no sound device";
+            System.Threading.Thread.Sleep(400); d.Restart(delegate(float[] b, int n) { return n; }); double p0 = d.Position; System.Threading.Thread.Sleep(300); double p1 = d.Position; d.Restart(null);
+            return string.Format("SOUND position just after Restart {0:0.000} s, 0.3 s later {1:0.000} s", p0, p1);
+        }
         internal void UndoForTest() { Undo(); }
         internal void CleanForTest() { dirty = false; }
         internal void RestoreForTest() { if (WindowState == FormWindowState.Minimized) { WindowState = FormWindowState.Normal; Application.DoEvents(); } }
@@ -1145,6 +1283,38 @@ namespace SnapLite
             { var slow = new List<string>(); for (int i = 1; i < us.Count; i++) if (us[i] - us[i - 1] > 55) slow.Add(((us[i - 1] - us[0]) / 1000).ToString("0.00") + "s:" + (us[i] - us[i - 1]).ToString("0") + "ms"); Console.WriteLine("SLOW window gaps (when:length): " + string.Join(" ", slow)); }
             lock (VRender.Cost) Console.WriteLine("UI per picture (ms): " + string.Join("  ", VRender.Cost.Where(kv => kv.Key.StartsWith("UI.") || kv.Key.StartsWith("PAINT.")).Select(kv => kv.Key + "=" + (kv.Value / Math.Max(1, us.Count)).ToString("0.0"))));
             return string.Format("{0}: {1} paints in {2:0.0}s = {3:0.0}/s, gap median {4:0.0} ms, 95% {5:0.0} ms, worst {6:0.0} ms, paint cost avg {7:0.0} ms worst {8:0.0} ms, video pictures shown {9} ({10:0.0}/s), clock advanced {11:0.00}s, pictures never shown {12}", tag, log.Count, span, log.Count / Math.Max(0.001, span), gaps[gaps.Count / 2], gaps[(int)(gaps.Count * 0.95)], gaps[gaps.Count - 1], avgCost, maxCost, distinct, distinct / Math.Max(0.001, span), shownT, dropped);
+        }
+        [System.Runtime.InteropServices.DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+        [System.Runtime.InteropServices.DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr hdc, IntPtr o);
+        [System.Runtime.InteropServices.DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr hdc);
+        [System.Runtime.InteropServices.DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, uint rop);
+        [System.Runtime.InteropServices.DllImport("gdi32.dll")] static extern bool StretchBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, int sw, int sh, uint rop);
+        [System.Runtime.InteropServices.DllImport("gdi32.dll")] static extern int SetStretchBltMode(IntPtr hdc, int mode);
+        // how long it takes to put pictures of different sizes on the canvas with GDI (ms each, 20 times)
+        internal string BlitProbe()
+        {
+            var sb = new System.Text.StringBuilder("BLIT canvas " + canvas.Width + "x" + canvas.Height + ": ");
+            using (var g = canvas.CreateGraphics())
+            {
+                IntPtr hdc = g.GetHdc();
+                try
+                {
+                    IntPtr mem = CreateCompatibleDC(hdc);
+                    foreach (var sz in new[] { new Size(1280, 636), new Size(1920, 954), new Size(2408, 1194) })
+                    {
+                        using (var d = new Dib(sz.Width, sz.Height))
+                        {
+                            var old = SelectObject(mem, d.H);
+                            var sw = Stopwatch.StartNew(); for (int i = 0; i < 20; i++) BitBlt(hdc, 0, 0, sz.Width, sz.Height, mem, 0, 0, 0x00CC0020); sb.Append(" bitblt " + sz.Width + "=" + (sw.Elapsed.TotalMilliseconds / 20).ToString("0.0"));
+                            foreach (int mode in new[] { 3, 4 }) { SetStretchBltMode(hdc, mode); sw.Restart(); for (int i = 0; i < 20; i++) StretchBlt(hdc, 0, 0, 2408, 1194, mem, 0, 0, sz.Width, sz.Height, 0x00CC0020); sb.Append(" stretch" + mode + " " + sz.Width + "->2408=" + (sw.Elapsed.TotalMilliseconds / 20).ToString("0.0")); }
+                            SelectObject(mem, old);
+                        }
+                    }
+                    DeleteDC(mem);
+                }
+                finally { g.ReleaseHdc(hdc); }
+            }
+            return sb.ToString();
         }
         internal void CanvasToolForTest(string k) { SetCanvasTool(k); }
         internal VCanvas CanvasForTest { get { return canvas; } }
@@ -1202,6 +1372,8 @@ namespace SnapLite
                     case Keys.Control | Keys.X: CopySel(true); return true;
                     case Keys.Control | Keys.V: Paste(); return true;
                     case Keys.Control | Keys.D: CopySel(false); Paste(); return true;
+                    case Keys.Control | Keys.J: Join(); return true;
+                    case Keys.Control | Keys.A: { var all = project.AllClips.ToList(); if (all.Count == 0) return true; Select(all[all.Count - 1]); if (all.Count > 1) timeline.Multi.AddRange(all); canvas.Selected = timeline.Selected; timeline.Invalidate(); canvas.Invalidate(); BuildProps(); return true; }
                     case Keys.Oemcomma: case Keys.Left: StepFrame(-1); return true;
                     case Keys.OemPeriod: case Keys.Right: StepFrame(1); return true;
                     case Keys.Shift | Keys.Left: if (playing) StopPlay(); SetTime(timeline.Time - 1, false); return true;
@@ -1390,7 +1562,7 @@ namespace SnapLite
         // the size the project's pictures are drawn at for the canvas as it is now (the size they are shown at, up to 2560 across)
         public void RenderSize(out int rw, out int rh)
         {
-            var p = Project(); var fr = Frame(); int bw = Math.Max(2, (int)Math.Round(fr.Width)), bh = Math.Max(2, (int)Math.Round(fr.Height)); rw = Math.Min(bw, 2560); rh = Math.Max(2, bh * rw / bw);
+            var p = Project(); var fr = Frame(); int bw = Math.Max(2, (int)Math.Round(fr.Width)), bh = Math.Max(2, (int)Math.Round(fr.Height)); rw = Math.Min(bw, Playback.MaxW); rh = Math.Max(2, bh * rw / bw);      // playing: no wider than the preview pictures are worth; the window stretches it (see Playback)
         }
         Bitmap buf; bool draft; readonly Timer settle = new Timer { Interval = 160 };
         // while something is being dragged the preview is drawn quickly, and once more properly a moment after it stops

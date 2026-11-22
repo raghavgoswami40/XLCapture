@@ -1,4 +1,4 @@
-// The capture window (Snagit-style): tabs, options card, round Capture button, presets. Also tray, hotkeys, countdown.
+﻿// The capture window (Snagit-style): tabs, options card, round Capture button, presets. Also tray, hotkeys, countdown.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -127,7 +127,7 @@ namespace SnapLite
             menu.Items.Add(Menu("&Edit", MI("Reset this tab", null, delegate { ResetTab(); }), MI("Preferences and hotkeys...", null, delegate { OpenSettings(); })));
             var top = new ToolStripMenuItem("Keep on top") { CheckOnClick = true }; top.CheckedChanged += delegate { TopMost = top.Checked; };
             menu.Items.Add(Menu("&View", top, ThemeSwitch.MenuItem(), new ToolStripSeparator(), MI("Presets", null, delegate { TogglePresets(); }), MI("Library", null, delegate { EditorForm.ShowLibrary(); })));
-            menu.Items.Add(Menu("&Help", MI("Keyboard shortcuts", null, delegate { ShowShortcuts(); }), MI("About XL-Capture", null, delegate { using (var a = new AboutForm()) a.ShowDialog(this); })));
+            menu.Items.Add(Menu("&Help", MI("Keyboard shortcuts", null, delegate { ShowShortcuts(); }), MI("Check for updates...", null, delegate { Updates.CheckNow(this); }), MI("Open the App Hub", null, delegate { Updates.OpenAppHub(); }), MI("About XL-Capture", null, delegate { using (var a = new AboutForm()) a.ShowDialog(this); })));
             menu.Items.Add(ThemeSwitch.StripButton(this, Dpi.S(20)));
             MainMenuStrip = menu;
 

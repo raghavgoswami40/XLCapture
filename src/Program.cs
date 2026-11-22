@@ -21,6 +21,7 @@ namespace SnapLite
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             if (args.Length >= 1 && args[0] == "--install-skill") return SkillInstaller.EnsureInstalled() ? 0 : 1;      // used by the installer
+            if (args.Length >= 1 && args[0] == "--register-files") { FileTypes.Register(); return 0; }                   // used by the installer: .xlvideo opens in the video editor
 #if DEVCHECKS      // the test switches change settings and the library on purpose: they must not touch the person's own
             Settings.DevFile = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "xlcapture-dev-settings.txt"); LibraryStore.DevFile = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "xlcapture-dev-library.txt");
 #endif
@@ -81,7 +82,13 @@ namespace SnapLite
             bool created;
             using (var m = new Mutex(true, "SnapLite.SingleInstance.v2", out created))
             {
-                if (!created) { MessageBox.Show("XL-Capture is already running. Look for its icon in the system tray.", "XL-Capture"); return 0; }
+                var given = args.Where(a => !a.StartsWith("--") && File.Exists(a)).ToList();
+                if (!created)
+                {
+                    // a file double-clicked while XL-Capture is running: the running copy opens it
+                    if (given.Count > 0 && FileTypes.Send(given)) return 0;
+                    MessageBox.Show("XL-Capture is already running. Look for its icon in the system tray.", "XL-Capture"); return 0;
+                }
                 // the program used to start with Windows as "SnapLite", then "XLCapture": move that entry to the new name and path
                 try
                 {
@@ -94,13 +101,34 @@ namespace SnapLite
                 Hub hub = null; Native.WithDpi(false, delegate { hub = new Hub(); var made = hub.Handle; });
                 EditorForm.NewCaptureRequested = delegate { Native.WithDpi(true, delegate { hub.CaptureCurrent(); }); };      // the editor is system-DPI aware; capturing needs real pixels
                 bool tray = args.Contains("--tray");
-                var files = args.Where(a => File.Exists(a)).ToList();
-                if (!tray) Native.WithDpi(false, delegate { hub.Show(); });
-                foreach (var f in files) { try { var e = Path.GetExtension(f).ToLowerInvariant(); if (e == ".mp4" || e == ".avi") EditorForm.ShowVideo(f); else EditorForm.Show(EditorForm.LoadAny(f)); } catch { } }
+                var files = given;
+                bool projectsOnly = files.Count > 0 && files.All(f => Path.GetExtension(f).Equals(VProject.Ext, StringComparison.OrdinalIgnoreCase));      // a video project opens on its own, without the capture window
+                if (!tray && !projectsOnly) Native.WithDpi(false, delegate { hub.Show(); });
+                foreach (var f in files) OpenFile(f);
+#if !DEVCHECKS
+                FileTypes.Register();      // .xlvideo double-clicks open here (kept pointing at this copy)
+#endif
+#if !DEVCHECKS
+                Updates.CheckLater(hub);      // once a day: is there a newer version on the App Hub
+#endif
+                FileTypes.Listen(delegate(string f) { try { hub.BeginInvoke((Action)delegate { OpenFile(f); }); } catch { } });
                 ThumbCache.Warm();      // pictures for the Library, made quietly in the background
                 Application.Run();
             }
             return 0;
+        }
+        // a file given on the command line (a double-click in File Explorer), or handed over by another copy
+        static void OpenFile(string f)
+        {
+            try
+            {
+                var e = Path.GetExtension(f).ToLowerInvariant();
+                if (e == VProject.Ext) VideoEditorForm.OpenProject(f);
+                else if (e == ".mp4" || e == ".avi") EditorForm.ShowVideo(f);
+                else if (SessionDoc.IsSessionExt(e)) EditorForm.OpenSessionFile(f);      // a session is not a picture (the picture loader calls one "out of memory")
+                else EditorForm.Show(EditorForm.LoadAny(f));
+            }
+            catch (Exception ex) { MessageBox.Show("XL-Capture could not open " + Path.GetFileName(f) + ": " + ex.Message, "XL-Capture"); }
         }
     }
 }
