@@ -37,7 +37,7 @@ if (TEST) app.setPath('userData', path.join(TEST, 'userdata'));
 const SETTINGS = path.join(app.getPath('userData'), 'settings.json');
 const defaults = {
   folder: path.join(app.getPath('pictures'), 'XL-Capture'), copy: true, editor: true, delay: 0, cursor: false, mic: true, micId: '', videoDelay: 0,
-  tab: 'image', imgSel: 'area', sesTarget: 'pick', sesTyping: true, sesScroll: true, sesOpenIn: 'editor', sesTemplate: '', sesDelay: 0, theme: 'system',
+  tab: 'image', imgSel: 'area', sesTarget: 'pick', sesTyping: true, sesScroll: true, sesVideo: true, sesVideoMic: false, sesOpenIn: 'editor', sesTemplate: '', sesDelay: 0, theme: 'system',
   vidCursor: true, vidHighlight: true, vidHighlightColor: '#FFD400', vidClick: true, vidClickColor: '#D62B2B',
 };
 let settings = { ...defaults };
@@ -208,6 +208,7 @@ async function startSession() {
     if (r === 2) return;
   }
   try { await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } }); } catch {}
+  if (MAC && settings.sesVideo && settings.sesVideoMic && systemPreferences.getMediaAccessStatus('microphone') === 'not-determined') { try { await systemPreferences.askForMediaAccess('microphone'); } catch {} }
   hideOwn();
   if (settings.sesTarget === 'all') {
     if (settings.sesDelay > 0) await countdownInTray(settings.sesDelay);

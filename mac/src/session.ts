@@ -1,13 +1,13 @@
 // The session editor: the screens of a recorded session, each with its numbered boxes and steps. Laid out like the Windows
 // app's session editor: the steps on the left, the screenshot on the right, Share for pictures and slide packs.
-import { el, xl, type SessionDoc, type SessionStyle, type Step } from './api';
+import { el, xl, type SessionDoc, type SessionStyle, type Shape, type Step } from './api';
 import { icon } from './icons';
 import { form } from './dialog';
 import { MAX_PICTURE_PX, pdfOfSlides, pptxBytes, type Slide } from './export';
 
 type Rect = { x: number; y: number; w: number; h: number };
 type Hit = { step: Step; part: 'box' | 'badge' | 'text' | 'tl' | 'tr' | 'bl' | 'br' };
-interface Hooks { say: (t: string) => void; changed: () => void; saved: (path: string) => void }
+interface Hooks { say: (t: string) => void; changed: () => void; saved: (path: string) => void; openFile?: (path: string) => void }
 
 const FONT_STACK = '-apple-system, "SF Pro Text", "Segoe UI", "Helvetica Neue", Arial, sans-serif';
 const ROLE_WORDS: Record<string, string> = { Button: 'button', MenuItem: 'menu item', TabItem: 'tab', Hyperlink: 'link', CheckBox: 'check box', RadioButton: 'option', ListItem: 'item', TreeItem: 'item', Edit: 'box', ComboBox: 'list', Document: 'document' };
@@ -123,11 +123,34 @@ function drawScroll(ctx: CanvasRenderingContext2D, s: Step, color: string, k: nu
   ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(bx - h * Math.cos(a - 0.5), by - h * Math.sin(a - 0.5)); ctx.lineTo(bx - h * Math.cos(a + 0.5), by - h * Math.sin(a + 0.5)); ctx.closePath(); ctx.fill();
   ctx.restore();
 }
+// ---- shapes drawn on the screenshot: rectangle, ellipse, highlight, arrow, line (a port of the Windows SessionDoc.DrawShape)
+const SHAPE_NAME: Record<Shape['kind'], string> = { rect: 'rectangle', ellipse: 'ellipse', highlight: 'highlight', arrow: 'arrow', line: 'line' };
+const isLinear = (sh: Shape) => sh.kind === 'arrow' || sh.kind === 'line';
+const shapeBounds = (sh: Shape) => ({ x: Math.min(sh.x1, sh.x2), y: Math.min(sh.y1, sh.y2), w: Math.abs(sh.x2 - sh.x1), h: Math.abs(sh.y2 - sh.y1) });
+export function drawShape(ctx: CanvasRenderingContext2D, sh: Shape, k: number) {
+  const b = shapeBounds(sh), w = Math.max(1, sh.width * k);
+  ctx.save(); ctx.lineWidth = w; ctx.strokeStyle = sh.color; ctx.fillStyle = sh.color;
+  if (sh.kind === 'highlight') { ctx.globalAlpha = 90 / 255; ctx.fillRect(b.x, b.y, b.w, b.h); }
+  else if (sh.kind === 'rect') { ctx.lineJoin = 'miter'; ctx.strokeRect(b.x, b.y, b.w, b.h); }
+  else if (sh.kind === 'ellipse') { ctx.beginPath(); ctx.ellipse(b.x + b.w / 2, b.y + b.h / 2, b.w / 2, b.h / 2, 0, 0, Math.PI * 2); ctx.stroke(); }
+  else {
+    ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(sh.x1, sh.y1);
+    if (sh.kind === 'arrow') {
+      // the head is (head wide, 1.15 x head long) line widths, as on Windows; the line stops at its base
+      const head = Math.max(3, 2.4 + 0.2 * sh.width), hw = head * w, hl = Math.min(Math.hypot(sh.x2 - sh.x1, sh.y2 - sh.y1), head * 1.15 * w), a = Math.atan2(sh.y2 - sh.y1, sh.x2 - sh.x1);
+      const bx = sh.x2 - Math.cos(a) * hl, by = sh.y2 - Math.sin(a) * hl;
+      ctx.lineTo(bx, by); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(sh.x2, sh.y2); ctx.lineTo(bx + Math.sin(a) * hw / 2, by - Math.cos(a) * hw / 2); ctx.lineTo(bx - Math.sin(a) * hw / 2, by + Math.cos(a) * hw / 2); ctx.closePath(); ctx.fill();
+    } else { ctx.lineTo(sh.x2, sh.y2); ctx.stroke(); }
+  }
+  ctx.restore();
+}
 /** boxes, numbered badges and (if on) the step text for one screen; origin is the top-left of the whole picture */
 export function drawMarks(ctx: CanvasRenderingContext2D, st: SessionStyle, g: Step[], width: number, view: Rect, highlight: Step | null) {
   const k = Math.max(1, width / 1600);
   for (const s of g) {
     const hi = !highlight || s === highlight, r = st.stepSize * k, c = badgeCenter(s, st, width);
+    if (s.shapes) for (const sh of s.shapes) drawShape(ctx, sh, k);      // the shapes go under the boxes and numbers
     ctx.save();
     if (s.kind === 'scroll') drawScroll(ctx, s, hi ? st.boxColor : `${st.boxColor}99`, k);
     else if (st.showBoxes) { ctx.globalAlpha = hi ? 1 : 0.6; ctx.strokeStyle = st.boxColor; ctx.lineWidth = 3 * k; boxPath(ctx, st, s); ctx.stroke(); }
@@ -156,6 +179,9 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
   let dragScreens: number[] = [], drop: { before: number; task: string; row: Row; below: boolean } | null = null;
   const undo: string[] = [], redo: string[] = [];
   const images = new Map<string, HTMLImageElement>();
+  // shapes drawn on the screenshot: the kind being drawn (null: none), the shape chosen, and a drag of one
+  let drawKind: Shape['kind'] | null = null, selShape: { step: Step; shape: Shape } | null = null;
+  let sdrag: null | { mode: 'new' | 'move' | 'handle'; handle: number; from: { x: number; y: number }; before: Shape; step: Step; shape: Shape; snapBefore: string; moved: boolean } = null;
 
   // ---- the frame
   const name = el('input', { type: 'text', ariaLabel: 'Session name' } as Partial<HTMLInputElement>);
@@ -171,18 +197,20 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
   const prev = el('button', { cls: 'btn icon', title: 'Previous screen' }, icon('chevronLeft', 16));
   const next = el('button', { cls: 'btn icon', title: 'Next screen' }, icon('chevron', 16));
   const screenLabel = el('span', { cls: 'slabel' });
+  const openVideoBtn = el('button', { cls: 'btn', title: 'Open the video of this recording in the video editor (made when Also record a video is on)' }, 'Open video');
   const zoomOut = el('button', { cls: 'btn icon quiet', title: 'Zoom out' }, icon('minus', 16));
   const zoomIn = el('button', { cls: 'btn icon quiet', title: 'Zoom in' }, icon('plus', 16));
   const fit = el('button', { cls: 'btn icon quiet', title: 'Fit: show the whole screenshot' }, icon('fit', 16));
   const zoomLabel = el('span', { cls: 'slabel', css: 'min-width:48px' });
   const shareBtn = menuButton('Share', 'Share this session or export its screens');
   const saveBtn = el('button', { cls: 'btn primary', title: 'Save the session' }, icon('save', 16), 'Save');
-  const bar = el('div', { cls: 'sbar' }, prev, screenLabel, next, el('span', { cls: 'grow' }), zoomOut, zoomLabel, zoomIn, fit, el('span', { cls: 'sep' }), shareBtn, saveBtn);
+  const bar = el('div', { cls: 'sbar' }, prev, screenLabel, next, openVideoBtn, el('span', { cls: 'grow' }), zoomOut, zoomLabel, zoomIn, fit, el('span', { cls: 'sep' }), shareBtn, saveBtn);
   const screenBtn = menuButton('Screen', 'Merge, split or delete this screen');
+  const shapesBtn = menuButton('Shapes', 'Draw rectangles, ellipses, arrows, lines and highlights on the screenshot');
   const lookBtn = el('button', { cls: 'btn' }, icon('gear', 16), 'Appearance');
   const undoBtn = el('button', { cls: 'btn icon quiet', title: 'Undo the last change' }, icon('undo', 16));
   const redoBtn = el('button', { cls: 'btn icon quiet', title: 'Redo' }, icon('redo', 16));
-  const tools = el('div', { cls: 'sbar tools' }, screenBtn, lookBtn, el('span', { cls: 'grow' }), undoBtn, redoBtn);
+  const tools = el('div', { cls: 'sbar tools' }, screenBtn, shapesBtn, lookBtn, el('span', { cls: 'grow' }), undoBtn, redoBtn);
   const canvas = el('canvas');
   const ctx = canvas.getContext('2d')!;
   const stage = el('div', { cls: 'sstage' }, canvas);
@@ -219,7 +247,7 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
     if (!from.length) return;
     to.push(snap());
     const s = JSON.parse(from.pop()!) as { name: string; style: SessionStyle; steps: Step[] };
-    doc.name = s.name; doc.style = s.style; doc.steps = s.steps; name.value = s.name; sel = sel ? doc.steps.find((x) => x.id === sel!.id) ?? null : null;
+    selShape = null; drawKind = null; doc.name = s.name; doc.style = s.style; doc.steps = s.steps; name.value = s.name; sel = sel ? doc.steps.find((x) => x.id === sel!.id) ?? null : null;
     markDirty(); rebuild(screen);
   };
   const markDirty = () => { dirty = true; hooks.changed(); syncTools(); };
@@ -435,6 +463,14 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
       ctx.fillStyle = '#fff'; ctx.strokeStyle = '#0b7a6a'; ctx.lineWidth = 1.5 * k;
       for (const [hx, hy] of corners(sel)) { ctx.fillRect(hx - hs, hy - hs, hs * 2, hs * 2); ctx.strokeRect(hx - hs, hy - hs, hs * 2, hs * 2); }
     }
+    if (selShape && g.includes(selShape.step) && selShape.step.shapes?.includes(selShape.shape)) {         // the handles of the chosen shape
+      const hs = 5 / scale(), lw = 1.5 / scale(), sh = selShape.shape;
+      ctx.save(); ctx.lineWidth = lw; ctx.strokeStyle = '#0b7a6a';
+      if (!isLinear(sh)) { const b = shapeBounds(sh); ctx.setLineDash([6 / scale(), 4 / scale()]); ctx.strokeRect(b.x, b.y, b.w, b.h); ctx.setLineDash([]); }
+      ctx.fillStyle = '#fff';
+      for (const [hx, hy] of shapeHandles(sh)) { ctx.fillRect(hx - hs, hy - hs, hs * 2, hs * 2); ctx.strokeRect(hx - hs, hy - hs, hs * 2, hs * 2); }
+      ctx.restore();
+    }
     ctx.restore();
   }
   const corners = (s: Step): [number, number][] => [[s.box.x, s.box.y], [s.box.x + s.box.w, s.box.y], [s.box.x, s.box.y + s.box.h], [s.box.x + s.box.w, s.box.y + s.box.h]];
@@ -454,6 +490,172 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
   zoomIn.onclick = () => setZoom(1.25); zoomOut.onclick = () => setZoom(1 / 1.25); fit.onclick = () => { zoomK = 1; layout(); };
   stage.addEventListener('wheel', (e) => { if (!(e.ctrlKey || e.metaKey)) return; e.preventDefault(); setZoom(e.deltaY < 0 ? 1.1 : 1 / 1.1); }, { passive: false });
   prev.onclick = () => { sel = null; show(screen - 1); }; next.onclick = () => { sel = null; show(screen + 1); };
+
+  // ---- shapes: choose, draw, move, resize, recolour, delete
+  const shapeTol = () => 7 / scale();
+  const shapeOwner = () => { const g = groups()[screen]; return sel && g.includes(sel) ? sel : g[0]; };
+  const shapeHandles = (sh: Shape): [number, number][] => { if (isLinear(sh)) return [[sh.x1, sh.y1], [sh.x2, sh.y2]]; const b = shapeBounds(sh); return [[b.x, b.y], [b.x + b.w, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]]; };
+  function shapeHandleAt(sh: Shape, p: { x: number; y: number }) {
+    const tol = shapeTol() * 1.4, hs = shapeHandles(sh);
+    for (let i = hs.length - 1; i >= 0; i--) if (Math.hypot(p.x - hs[i][0], p.y - hs[i][1]) <= tol) return i;
+    return -1;
+  }
+  /** on the line (or in a highlight); the chosen shape can also be taken from inside */
+  function shapeHit(sh: Shape, p: { x: number; y: number }, tol: number, inside: boolean) {
+    tol += sh.width * 0.5; const b = shapeBounds(sh);
+    if (isLinear(sh)) {
+      const vx = sh.x2 - sh.x1, vy = sh.y2 - sh.y1, len2 = vx * vx + vy * vy, t = len2 <= 0 ? 0 : Math.max(0, Math.min(1, ((p.x - sh.x1) * vx + (p.y - sh.y1) * vy) / len2));
+      return Math.hypot(p.x - (sh.x1 + t * vx), p.y - (sh.y1 + t * vy)) <= tol;
+    }
+    if (p.x < b.x - tol || p.x > b.x + b.w + tol || p.y < b.y - tol || p.y > b.y + b.h + tol) return false;
+    if (sh.kind === 'highlight' || inside) return true;
+    if (sh.kind === 'ellipse') {
+      const rx = Math.max(1, b.w / 2), ry = Math.max(1, b.h / 2), dx = (p.x - (b.x + rx)) / rx, dy = (p.y - (b.y + ry)) / ry;
+      return Math.abs(Math.hypot(dx, dy) - 1) * Math.min(rx, ry) <= tol;
+    }
+    return !(p.x > b.x + tol && p.x < b.x + b.w - tol && p.y > b.y + tol && p.y < b.y + b.h - tol);
+  }
+  function shapeAt(p: { x: number; y: number }): { step: Step; shape: Shape } | null {
+    if (!cur) return null; const tol = shapeTol(), g = groups()[screen]; if (!g) return null;
+    if (selShape && g.includes(selShape.step) && selShape.step.shapes?.includes(selShape.shape) && shapeHit(selShape.shape, p, tol, true)) return selShape;
+    for (let i = g.length - 1; i >= 0; i--) { const l = g[i].shapes; if (!l) continue; for (let j = l.length - 1; j >= 0; j--) if (shapeHit(l[j], p, tol, false)) return { step: g[i], shape: l[j] }; }
+    return null;
+  }
+  function startShape(kind: Shape['kind']) {
+    if (!cur) { hooks.say('This screen has no picture to draw on.'); return; }
+    drawKind = kind; selShape = null; canvas.style.cursor = 'crosshair'; paint();
+    hooks.say(`Drag on the screenshot to draw ${kind === 'arrow' ? 'an' : 'a'} ${SHAPE_NAME[kind]}. Esc stops.`);
+  }
+  const clampPt = (p: { x: number; y: number }) => ({ x: Math.max(0, Math.min(cur!.width, p.x)), y: Math.max(0, Math.min(cur!.img.naturalHeight, p.y)) });
+  /** a new shape: it is added at once, so it shows as it is dragged; a click without a drag leaves nothing behind */
+  function beginShape(p0: { x: number; y: number }, e: PointerEvent) {
+    const p = clampPt(p0), before = snap(), owner = shapeOwner();
+    const shape: Shape = { kind: drawKind!, x1: p.x, y1: p.y, x2: p.x, y2: p.y, color: doc.style.shapeColor ?? '#e01a3a', width: doc.style.shapeWidth ?? 3 };
+    owner.shapes = [...(owner.shapes ?? []), shape]; selShape = { step: owner, shape };
+    sdrag = { mode: 'new', handle: -1, from: p, before: { ...shape }, step: owner, shape, snapBefore: before, moved: false };
+    canvas.setPointerCapture(e.pointerId); paint();
+  }
+  function startShapeDrag(mode: 'move' | 'handle', handle: number, p: { x: number; y: number }, e: PointerEvent) {
+    const sh = selShape!;
+    sdrag = { mode, handle, from: p, before: { ...sh.shape }, step: sh.step, shape: sh.shape, snapBefore: snap(), moved: false };
+    canvas.setPointerCapture(e.pointerId);
+  }
+  function dragShape(p0: { x: number; y: number }) {
+    const d = sdrag!, sh = d.shape, p = clampPt(p0), W = cur!.width, H = cur!.img.naturalHeight;
+    if (d.mode === 'move' && Math.hypot(p0.x - d.from.x, p0.y - d.from.y) < 3 && !d.moved) return;
+    d.moved = true;
+    if (d.mode === 'new') { sh.x2 = p.x; sh.y2 = p.y; return; }
+    if (d.mode === 'move') {
+      const b = d.before, minx = Math.min(b.x1, b.x2), maxx = Math.max(b.x1, b.x2), miny = Math.min(b.y1, b.y2), maxy = Math.max(b.y1, b.y2);
+      const dx = Math.max(-minx, Math.min(W - maxx, p0.x - d.from.x)), dy = Math.max(-miny, Math.min(H - maxy, p0.y - d.from.y));
+      sh.x1 = b.x1 + dx; sh.y1 = b.y1 + dy; sh.x2 = b.x2 + dx; sh.y2 = b.y2 + dy; return;
+    }
+    if (isLinear(sh)) { if (d.handle === 0) { sh.x1 = p.x; sh.y1 = p.y; } else { sh.x2 = p.x; sh.y2 = p.y; } return; }
+    // the corner being dragged moves; the opposite corner stays (handles: 0 top left, 1 top right, 2 bottom left, 3 bottom right)
+    const b = shapeBounds(d.before); let l = b.x, t = b.y, rt = b.x + b.w, bt = b.y + b.h;
+    if (d.handle % 2 === 0) l = p.x; else rt = p.x; if (d.handle < 2) t = p.y; else bt = p.y;
+    sh.x1 = l; sh.y1 = t; sh.x2 = rt; sh.y2 = bt;
+  }
+  function endShapeDrag() {
+    const d = sdrag!; sdrag = null;
+    if (d.mode === 'new') {
+      const tol = shapeTol() * 1.5, b = shapeBounds(d.shape), tiny = isLinear(d.shape) ? Math.hypot(d.shape.x2 - d.shape.x1, d.shape.y2 - d.shape.y1) < tol : b.w < tol && b.h < tol;
+      if (tiny) { d.step.shapes = d.step.shapes!.filter((x) => x !== d.shape); if (!d.step.shapes.length) delete d.step.shapes; selShape = null; paint(); return; }       // a click, not a shape
+      undo.push(d.snapBefore); if (undo.length > 100) undo.shift(); redo.length = 0; markDirty(); drawKind = null; canvas.style.cursor = 'default'; paint(); return;
+    }
+    if (d.moved) { undo.push(d.snapBefore); if (undo.length > 100) undo.shift(); redo.length = 0; markDirty(); }
+    paint();
+  }
+  const shapeValid = () => !!(selShape && selShape.step.shapes?.includes(selShape.shape));
+  function deleteShape() {
+    if (!shapeValid()) { hooks.say('Click a shape on the screenshot first.'); return; }
+    push(); const st = selShape!.step; st.shapes = st.shapes!.filter((x) => x !== selShape!.shape); if (!st.shapes.length) delete st.shapes; selShape = null; paint();
+  }
+  function deleteAllShapes() {
+    const g = groups()[screen]; if (!g || !g.some((x) => x.shapes?.length)) { hooks.say('There are no shapes on this screen.'); return; }
+    push(); for (const x of g) delete x.shapes; selShape = null; paint();
+  }
+  function shapeColour() {
+    const i = el('input', { type: 'color', value: doc.style.shapeColor ?? '#e01a3a', ariaLabel: 'Shape colour' } as Partial<HTMLInputElement>);
+    i.style.cssText = 'position:fixed;left:-200px;top:0;opacity:0';
+    i.onchange = () => { push(); doc.style.shapeColor = i.value; if (shapeValid()) selShape!.shape.color = i.value; paint(); i.remove(); };
+    document.body.append(i); i.click(); setTimeout(() => i.remove(), 60000);
+  }
+  function shapeWidthSet(w: number) { push(); doc.style.shapeWidth = w; if (shapeValid()) selShape!.shape.width = w; paint(); }
+  shapesBtn.onclick = () => popup(shapesBtn, [
+    ...(['rect', 'ellipse', 'arrow', 'line', 'highlight'] as Shape['kind'][]).map((k) => ({ label: `Draw ${k === 'arrow' ? 'an' : 'a'} ${SHAPE_NAME[k]}`, hint: `Drag on the screenshot to draw ${k === 'arrow' ? 'an' : 'a'} ${SHAPE_NAME[k]}. Then drag it to move it, or drag its handles to change it. Esc stops drawing.`, run: () => startShape(k) })),
+    null,
+    { label: 'Shape colour...', hint: 'The colour of the shapes you draw next (and of the chosen shape)', run: shapeColour },
+    ...([['Thin', 2], ['Medium', 3], ['Thick', 6], ['Extra thick', 10]] as [string, number][]).map(([t, w]) => ({ label: `Line width: ${t}${(doc.style.shapeWidth ?? 3) === w ? '  ✓' : ''}`, run: () => shapeWidthSet(w) })),
+    null,
+    { label: 'Delete the selected shape', hint: 'Remove the shape you clicked (Delete)', disabled: !shapeValid(), run: deleteShape },
+    { label: 'Delete all the shapes on this screen', hint: 'Remove every shape drawn on this screenshot (Undo brings them back)', run: deleteAllShapes },
+  ]);
+
+  // ---- copying steps: a step's box, number, text and shapes, pasted on this screenshot or another one (in this session, or one opened later)
+  const CLIP_KEY = 'xlcapture-copied-steps';
+  const copiedSteps = (): Step[] => { try { const v = JSON.parse(localStorage.getItem(CLIP_KEY) ?? '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
+  /** the steps the picked rows cover: picked step rows, and every step of a picked screen or task; with nothing picked, the step the person is on */
+  function stepsToCopy(): Step[] {
+    const l: Step[] = [];
+    for (const r of pickedRows()) if (r.step && !l.includes(r.step)) l.push(r.step);
+    for (const gi of pickedScreens()) for (const s of groups()[gi]) if (!l.includes(s)) l.push(s);
+    if (!l.length && sel) l.push(sel);
+    return l.sort((a, b) => doc.steps.indexOf(a) - doc.steps.indexOf(b));
+  }
+  function copySteps() {
+    const l = stepsToCopy(); if (!l.length) { hooks.say('Select the steps to copy first (Ctrl or Cmd + click, or Shift + click, for several).'); return; }
+    localStorage.setItem(CLIP_KEY, JSON.stringify(l.map((s) => { const c = JSON.parse(JSON.stringify(s)) as Step; delete c._src; return c; })));
+    hooks.say(`Copied ${l.length === 1 ? `step ${l[0].seq}` : `${l.length} steps`}. Go to a screenshot and paste (Ctrl or Cmd + V), or right-click where the box should go and choose Paste steps here.`);
+  }
+  const sameBox = (a: Step['box'], b: Step['box']) => a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+  /** at: the point on the picture the first pasted box is centred on (the others keep their places around it) */
+  function placeCopies(src: Step[], at: { x: number; y: number } | null, verb: string) {
+    const g = groups()[screen]; if (!g || !src.length) return;
+    const first = g[0], after = sel && g.includes(sel) ? sel : g[g.length - 1], w = cur?.width ?? Math.max(1, first.vw), h = cur?.img.naturalHeight ?? Math.max(1, first.vh);
+    let dx = 0, dy = 0; const b0 = src[0].box;
+    if (at) { dx = at.x - (b0.x + b0.w / 2); dy = at.y - (b0.y + b0.h / 2); }
+    else if (src.some((c) => g.some((s) => s.id === c.id || sameBox(s.box, c.box)))) dx = dy = 16 * Math.max(1, w / 1600);      // on a screen that has them already: a little down and to the right, so the copy shows
+    const boxes = src.map((c) => c.box).filter((b) => b.w > 0 && b.h > 0);
+    if (boxes.length) {                                                   // kept on the picture: the boxes together are moved back inside it
+      const rt = Math.max(...boxes.map((b) => b.x + b.w)) + dx, bt = Math.max(...boxes.map((b) => b.y + b.h)) + dy;
+      if (rt > w) dx -= rt - w; if (bt > h) dy -= bt - h;
+      const l = Math.min(...boxes.map((b) => b.x)) + dx, t = Math.min(...boxes.map((b) => b.y)) + dy; if (l < 0) dx -= l; if (t < 0) dy -= t;
+    }
+    const mx = Math.round(dx), my = Math.round(dy), stamp = Date.now().toString(36), made: Step[] = [];
+    src.forEach((c, i) => {
+      const s = JSON.parse(JSON.stringify(c)) as Step;
+      s.id = `${doc.id}_p${stamp}_${i}`; s.seq = 0;
+      // the copy is a step on this screen: no picture of its own, the screen's task and size; it is shown and exported, but a replay does not act on it
+      s.breakBefore = false; s._f = s._a = s._c = false; delete s._src; delete s.frameFrom; s.crop = null; delete s.frameW; delete s.frameH;
+      s.decor = true; delete s.param; s.typed = false; delete s.expect; if (first.task) s.task = first.task; else delete s.task; s.vw = first.vw; s.vh = first.vh; s.ts = Date.now();
+      s.box = { x: s.box.x + mx, y: s.box.y + my, w: s.box.w, h: s.box.h }; s.x += mx; s.y += my; s.boxEdited = true;
+      if (s.badgePos) s.badgePos = { x: s.badgePos.x + mx, y: s.badgePos.y + my };
+      if (s.textPos) s.textPos = { x: s.textPos.x + mx, y: s.textPos.y + my };
+      if (s.shapes) s.shapes = s.shapes.map((sh) => ({ ...sh, x1: sh.x1 + mx, y1: sh.y1 + my, x2: sh.x2 + mx, y2: sh.y2 + my }));
+      made.push(s);
+    });
+    push(); doc.steps.splice(doc.steps.indexOf(after) + 1, 0, ...made); sel = made[made.length - 1]; picked = new Set(made.map((s) => `s:${s.id}`));
+    rebuild(screen); for (const r of rows) r.el?.setAttribute('aria-selected', String(picked.has(r.key)));
+    hooks.say(`${verb} ${made.length === 1 ? 'a step' : `${made.length} steps`} on screen ${screen + 1}. They are only shown: a replay does not act on them. Undo removes them.`);
+  }
+  function pasteSteps(at: { x: number; y: number } | null = null) {
+    const src = copiedSteps(); if (!src.length) { hooks.say('Copy one or more steps first: select them, then Ctrl or Cmd + C (or Step > Copy steps).'); return; }
+    placeCopies(src, at, 'Pasted');
+  }
+  function duplicateSteps() {
+    const l = stepsToCopy(); if (!l.length) { hooks.say('Select the steps to duplicate first.'); return; }
+    const gi = groups().findIndex((g) => g.includes(l[l.length - 1])); if (gi >= 0) screen = gi; sel = l[l.length - 1];
+    placeCopies(l.map((s) => { const c = JSON.parse(JSON.stringify(s)) as Step; delete c._src; return c; }), null, 'Duplicated');
+  }
+  canvas.oncontextmenu = (e) => {
+    e.preventDefault(); if (!cur) return;
+    const at = pt(e as unknown as PointerEvent);
+    popup({ getBoundingClientRect: () => new DOMRect(e.clientX, e.clientY, 0, 0) }, [
+      { label: 'Paste steps here', hint: 'Paste the copied steps with the first box where you clicked (Ctrl or Cmd + V pastes them in the same place)', disabled: !copiedSteps().length, run: () => pasteSteps(at) },
+      { label: "Copy this screen's steps", hint: 'Copy every step on this screenshot, to paste on another one', run: () => { picked = new Set([keyOfGroup(groups()[screen])]); for (const r of rows) r.el?.setAttribute('aria-selected', String(picked.has(r.key))); copySteps(); } },
+    ]);
+  };
 
   // ---- the pointer on the picture: choose a step, move its box, number or text, resize its box
   const pt = (e: PointerEvent) => { const r = canvas.getBoundingClientRect(), z = scale(); return { x: (e.clientX - r.left) / z + cur!.view.x, y: (e.clientY - r.top) / z + cur!.view.y }; };
@@ -480,8 +682,13 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
   canvas.onpointerdown = (e) => {
     if (!cur || e.button !== 0) return;
     endEdit(true);
-    const p = pt(e), h = hitAt(p);
-    if (!h) { if (sel) { sel = null; picked = new Set(); rebuild(screen); } return; }
+    const p = pt(e);
+    if (drawKind) { beginShape(p, e); return; }
+    if (selShape) { const hh = shapeHandleAt(selShape.shape, p); if (hh >= 0) { startShapeDrag('handle', hh, p, e); return; } }
+    let h = hitAt(p);
+    if (!h || h.part === 'box') { const hit = shapeAt(p); if (hit) { selShape = hit; startShapeDrag('move', -1, p, e); paint(); return; } }       // a shape is taken before the box under it
+    if (!h) { if (selShape) { selShape = null; paint(); } if (sel) { sel = null; picked = new Set(); rebuild(screen); } return; }
+    if (selShape) selShape = null;
     if (sel !== h.step) { sel = h.step; picked = new Set([`s:${h.step.id}`]); anchorKey = `s:${h.step.id}`; for (const r of rows) r.el?.setAttribute('aria-selected', String(picked.has(r.key))); paint(); syncTools(); }
     const tr = doc.style.showText ? textRect(doc.style, h.step, cur.width, cur.view) : null;
     drag = { hit: h, x: p.x, y: p.y, orig: { box: { ...h.step.box }, badge: h.step.badgePos ? { ...h.step.badgePos } : null, text: tr ? { x: tr.x, y: tr.y } : { x: 0, y: 0 }, moved: false } };
@@ -490,6 +697,10 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
   canvas.onpointermove = (e) => {
     if (!cur) return;
     const p = pt(e);
+    if (sdrag) { dragShape(p); paint(); return; }
+    if (drawKind) { canvas.style.cursor = 'crosshair'; return; }
+    if (!drag && selShape && shapeHandleAt(selShape.shape, p) >= 0) { canvas.style.cursor = isLinear(selShape.shape) ? 'move' : 'nwse-resize'; return; }
+    if (!drag && !hitAt(p) && shapeAt(p)) { canvas.style.cursor = 'move'; return; }
     if (!drag) { const h = hitAt(p); canvas.style.cursor = h ? (h.part === 'box' ? 'move' : h.part === 'badge' || h.part === 'text' ? 'grab' : 'nwse-resize') : 'default'; return; }
     const dx = p.x - drag.x, dy = p.y - drag.y, s = drag.hit.step, o = drag.orig;
     if (!o.moved && Math.hypot(dx, dy) < 3) return;
@@ -506,7 +717,7 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
     }
     paint();
   };
-  canvas.onpointerup = () => { if (drag?.orig.moved) { rebuild(screen); } drag = null; };
+  canvas.onpointerup = () => { if (sdrag) { endShapeDrag(); return; } if (drag?.orig.moved) { rebuild(screen); } drag = null; };
 
   // ---- the Step menu
   const stepIndex = () => (sel ? doc.steps.indexOf(sel) : -1);
@@ -535,6 +746,10 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
     { label: 'Edit step text', hint: 'Change the instruction for the selected step (Return)', disabled: !sel, run: () => { const r = list.querySelector<HTMLElement>(`[data-id="${sel!.id}"]`); if (sel && r) editText(sel, r); } },
     { label: 'Add a step', hint: 'Add a step by hand to this screen, for something that is not a click', run: addStep },
     { label: 'Delete step', disabled: !sel, run: deleteStep },
+    null,
+    { label: 'Copy steps', hint: 'Copy the selected steps (box, number, text and shapes) to paste on this or another screenshot (Ctrl or Cmd + C)', run: copySteps },
+    { label: 'Paste steps', hint: 'Paste the copied steps on this screenshot, in the same place, after the selected step (Ctrl or Cmd + V)', disabled: !copiedSteps().length, run: () => pasteSteps() },
+    { label: 'Duplicate steps', hint: 'Make a copy of the selected steps on the same screenshot, a little down and to the right (Ctrl or Cmd + D)', run: duplicateSteps },
     null,
     { label: 'Move up', disabled: stepIndex() <= 0, run: () => move(-1) },
     { label: 'Move down', disabled: stepIndex() < 0 || stepIndex() >= doc.steps.length - 1, run: () => move(1) },
@@ -589,7 +804,7 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
   taskMenuBtn.onclick = () => popup(taskMenuBtn, taskItems());
   function rowMenu(x: number, y: number) {
     const n = pickedRows().length;
-    popup({ getBoundingClientRect: () => new DOMRect(x, y, 0, 0) }, [...taskItems(), null, { label: n > 1 ? `Delete ${n} rows` : 'Delete', danger: true, hint: 'Delete the picked screens with their steps, and picked steps (Undo brings them back)', run: deleteSelection }]);
+    popup({ getBoundingClientRect: () => new DOMRect(x, y, 0, 0) }, [{ label: 'Copy steps', run: copySteps }, { label: 'Paste steps', disabled: !copiedSteps().length, run: () => pasteSteps() }, { label: 'Duplicate steps', run: duplicateSteps }, null, ...taskItems(), null, { label: n > 1 ? `Delete ${n} rows` : 'Delete', danger: true, hint: 'Delete the picked screens with their steps, and picked steps (Undo brings them back)', run: deleteSelection }]);
   }
 
   // ---- the Screen menu
@@ -732,12 +947,28 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
       hooks.say(pptx ? `Saved a ${slides.length}-slide PowerPoint to ${file}` : `Saved a ${slides.length}-page guide to ${file}`);
     } catch (e) { hooks.say(`Could not export: ${(e as Error).message}`); }
   }
+  // the session's video: the file it was saved with (next to the session, with its name)
+  async function videoFile() {
+    const p = doc.video; if (!p) { hooks.say('This session has no video. A video is made when Also record a video is on (the capture window, Session tab) while the session is recorded.'); return null; }
+    if (!(await xl.mediaUrl(p))) { hooks.say('The session video could not be found. It was saved beside the session when it was recorded.'); return null; }
+    return p;
+  }
+  async function openVideo() { const p = await videoFile(); if (p) hooks.openFile?.(p); }
+  async function saveVideo() {
+    const p = await videoFile(); if (!p) return;
+    const ext = /\.(\w+)$/.exec(p)?.[1]?.toLowerCase() ?? 'mp4';
+    const dest = await xl.pickFile({ title: 'Save the session video', name: slug(), ext, label: ext === 'mp4' ? 'MP4 video' : 'Video' }); if (!dest) return;
+    try { hooks.say(`Saved the session video as ${(await xl.writeFile({ path: dest, bytes: await xl.readFile(p) })).split(/[\\/]/).pop()}.`); } catch (e) { hooks.say(`The video could not be saved: ${(e as Error).message}`); }
+  }
+  openVideoBtn.onclick = openVideo;
   async function shareSession() { const p = await xl.sessionShare({ key, doc: prepared() }); if (p) hooks.say('Saved a copy only XL-Capture can open.'); }
   async function chooseTemplate() { const p = await xl.chooseTemplate(); if (p) { await xl.setSettings({ sesTemplate: p }); hooks.say('That template will be used for slide packs.'); } }
   shareBtn.onclick = async () => {
     const s = await xl.settings();
     popup(shareBtn, [
       { label: 'Share session...', hint: 'Save a copy that only XL-Capture can open, to send to a colleague', run: shareSession },
+      { label: 'Session video (MP4)...', hint: 'Save the video of this recording, filmed while the session was recorded (Also record a video, on the capture window\'s Session tab)', run: saveVideo },
+      { label: 'Open the session video in the video editor', run: openVideo },
       null,
       { label: 'PowerPoint...', hint: 'One slide per screen: the session name as the title, the task as the subtitle, then the screenshot as it looks under Appearance', run: () => exportSlides('pptx') },
       { label: 'PDF guide...', hint: 'One page per screen: the session name as the title, the task as the subtitle, then the screenshot as it looks under Appearance', run: () => exportSlides('pdf') },
@@ -764,6 +995,7 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
   }
 
   // ---- keys
+  let nudgeAt = 0;
   const onKey = (e: KeyboardEvent) => {
     const t = e.target as HTMLElement;
     if (editing || t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA') return;
@@ -771,9 +1003,21 @@ export function sessionView(key: string, path: string, shared: boolean, source: 
     if (cmd && k === 's') { e.preventDefault(); save(); return; }
     if (cmd && k === 'z') { e.preventDefault(); e.shiftKey ? restore(redo, undo) : restore(undo, redo); return; }
     if (cmd && k === 'y') { e.preventDefault(); restore(redo, undo); return; }
-    if (cmd && k === 'c') { e.preventDefault(); copyScreen(); return; }
+    if (cmd && k === 'c') { e.preventDefault(); copySteps(); return; }
+    if (cmd && k === 'v') { e.preventDefault(); pasteSteps(); return; }
+    if (cmd && k === 'd') { e.preventDefault(); duplicateSteps(); return; }
     if (cmd && k === 'a') { e.preventDefault(); picked = new Set(rows.map((r) => r.key)); for (const r of rows) r.el?.setAttribute('aria-selected', 'true'); return; }
     if (cmd) return;
+    if (drawKind && k === 'escape') { drawKind = null; canvas.style.cursor = 'default'; hooks.say('Stopped drawing.'); return; }
+    if (shapeValid()) {
+      if (k === 'delete' || k === 'backspace') { e.preventDefault(); deleteShape(); return; }
+      if (k === 'escape') { selShape = null; paint(); return; }
+      if (k.startsWith('arrow') && cur) {                                // an arrow key moves the chosen shape a pixel (Shift: ten); a run of presses is one change to undo
+        e.preventDefault(); const n = e.shiftKey ? 10 : 1, sh = selShape!.shape, dx = k === 'arrowleft' ? -n : k === 'arrowright' ? n : 0, dy = k === 'arrowup' ? -n : k === 'arrowdown' ? n : 0;
+        if (Date.now() - nudgeAt > 900) push(); nudgeAt = Date.now();
+        sh.x1 += dx; sh.x2 += dx; sh.y1 += dy; sh.y2 += dy; markDirty(); paint(); return;
+      }
+    }
     if ((k === 'delete' || k === 'backspace') && picked.size) { e.preventDefault(); deleteSelection(); return; }
     if ((k === 'enter' || k === 'f2') && sel) { e.preventDefault(); const r = list.querySelector<HTMLElement>(`[data-id="${sel.id}"]`); if (r) editText(sel, r); return; }
     if (k === 'arrowdown' || k === 'arrowup') {

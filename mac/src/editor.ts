@@ -120,6 +120,7 @@ export default async function editor() {
         say,
         changed: () => { document.title = (sv?.name ?? 'Session') + (sv?.dirty ? ' (edited)' : '') + ' - XL-Capture Editor'; },
         saved: (np) => { current = np; reload(); },
+        openFile: (f) => { reload().then(() => open(f)); },
       });
       stage.replaceChildren(sv.root);
       stage.style.display = 'block';

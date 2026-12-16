@@ -291,6 +291,8 @@ namespace SnapLite
                 card.Controls.Add(procBtn);
                 RowToggle(0, "Record typing", Settings.SesTyping, delegate(bool b) { Settings.SesTyping = b; }, null);
                 RowToggle(1, "Record scrolling", Settings.SesScroll, delegate(bool b) { Settings.SesScroll = b; }, null);
+                var vidSw = RowToggle(3, "Also record a video (MP4)", Settings.SesVideo, delegate(bool b) { Settings.SesVideo = b; }, null);
+                Chevron(3, delegate(object s, EventArgs e) { SessionSoundMenu((Control)s, vidSw); }, true, "Sound in the session video: microphone, system audio");
                 var delayLabel = RowLabel(DelayText(), Dpi.S(344), 2, 150);
                 var dt = new ToggleSwitch(Settings.DelayOn) { Location = new Point(Dpi.S(500), RowY(2) + Dpi.S(2)), AccessibleName = "Time delay" };
                 dt.Toggled += delegate { Settings.DelayOn = dt.Checked; if (Settings.DelaySec <= 0) Settings.DelaySec = 3; delayLabel.Text = DelayText(); Settings.Save(); };
@@ -351,6 +353,21 @@ namespace SnapLite
             card.ResumeLayout();
         }
         static string DelayText() { return "Time delay" + (Settings.DelayOn ? " (" + Math.Max(1, Settings.DelaySec) + "s)" : ""); }
+        // the session video's sound: the microphone and what the PC plays, each on or off (turning one on turns the video on)
+        void SessionSoundMenu(Control at, ToggleSwitch videoSwitch)
+        {
+            var m = new ContextMenuStrip { Renderer = new ThemeRenderer(), Font = Theme.Body(9.5f), ShowItemToolTips = true };
+            m.Items.Add(new ToolStripMenuItem("Sound in the session video") { Enabled = false });
+            Action<string, bool, bool, Action<bool>, string> add = delegate(string text, bool on, bool can, Action<bool> set, string why)
+            {
+                var it = new ToolStripMenuItem(text) { Checked = on && can, Enabled = can, ToolTipText = can ? "" : why };
+                it.Click += delegate { bool v = !it.Checked; set(v); if (v && !Settings.SesVideo) { Settings.SesVideo = true; videoSwitch.Checked = true; } Settings.Save(); };
+                m.Items.Add(it);
+            };
+            add("Record the microphone", Settings.SesVideoMic, Mic.Available, delegate(bool v) { Settings.SesVideoMic = v; }, "No microphone was found");
+            add("Record system audio (what the PC plays)", Settings.SesVideoSys, SystemAudio.Available, delegate(bool v) { Settings.SesVideoSys = v; }, "No sound output device was found");
+            m.Show(at, new Point(0, at.Height));
+        }
         void DelayMenu(Control at, Label label, ToggleSwitch sw)
         {
             var m = new ContextMenuStrip { Renderer = new ThemeRenderer(), Font = Theme.Body(9.5f) };
@@ -376,7 +393,8 @@ namespace SnapLite
         }
         void ResetTab()
         {
-            if (Settings.CapTab == "video") { Settings.VidSel = "region"; Settings.VidFormat = "mp4"; Settings.VidOpenIn = "editor"; Settings.VidCursor = true; Settings.MicOn = true; Settings.VidDelay = 0; }
+            if (Settings.CapTab == "session") { Settings.SesTarget = "all"; Settings.SesOpenIn = "editor"; Settings.SesTyping = true; Settings.SesScroll = true; Settings.SesVideo = true; Settings.SesVideoMic = false; Settings.SesVideoSys = false; Settings.DelayOn = false; }
+            else if (Settings.CapTab == "video") { Settings.VidSel = "region"; Settings.VidFormat = "mp4"; Settings.VidOpenIn = "editor"; Settings.VidCursor = true; Settings.MicOn = true; Settings.VidDelay = 0; }
             else { Settings.ImgSel = "region"; Settings.ImgEffect = "none"; Settings.ImgShare = "none"; Settings.PreviewInEditor = true; Settings.CopyToClip = false; Settings.ShowCursor = true; Settings.DelayOn = false; }
             Settings.Save(); BuildCard();
         }

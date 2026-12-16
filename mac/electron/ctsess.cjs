@@ -53,7 +53,7 @@ function parse(buf, withBlobs = true) {
     delete s.rec._blobs;
     return s;
   });
-  return { id: String(header.session.id ?? ''), name: header.session.name ?? '', startedAt: header.session.startedAt ?? Date.now(), style: header.style ?? {}, procedure: header.procedure ?? null, steps, producer: header.producer };
+  return { id: String(header.session.id ?? ''), name: header.session.name ?? '', startedAt: header.session.startedAt ?? Date.now(), style: header.style ?? {}, procedure: header.procedure ?? null, video: typeof header.video === 'string' ? header.video : '', steps, producer: header.producer };
 }
 const load = (p) => parse(fs.readFileSync(p));
 
@@ -106,6 +106,7 @@ function serialize(doc, shared) {
     format: 1, app: 'ClickTrail', producer: 'XLCapture', savedAt: new Date().toISOString(),
     session: { id: doc.id, name: doc.name, startedAt: doc.startedAt }, style: doc.style, records,
     ...(doc.procedure ? { procedure: doc.procedure } : {}),
+    ...(doc.video ? { video: doc.video } : {}),      // the MP4 filmed while the session was recorded: its full path
   };
   const hb = Buffer.from(JSON.stringify(header), 'utf8'), len = Buffer.alloc(4); len.writeUInt32LE(hb.length);
   const file = Buffer.concat([MAGIC, len, hb, ...blobs]);

@@ -49,7 +49,7 @@ namespace SnapLite
             if (c.Kind == VKind.Box)
             {
                 add("color", c.Color.ToString()); add("thick", F(c.Thickness / w)); add("draw", F(c.DrawTime)); add("spin", F(c.Spin)); add("len", F(c.Length));
-                add("w", F(c.W / w)); add("h", F(c.H / h)); add("x", F(c.X / w)); add("y", F(c.Y / h));
+                add("w", F(c.W / w)); add("h", F(c.H / h)); add("x", F(c.X / w)); add("y", F(c.Y / h)); add("round", F(c.Roundness));
             }
             else if (c.Kind == VKind.SlideCallout)
             {
@@ -70,7 +70,7 @@ namespace SnapLite
             if (c.Kind == VKind.Box)
             {
                 c.Color = gi("color", c.Color); c.Thickness = Math.Max(1, Math.Min(80, g("thick", c.Thickness / w) * w)); c.DrawTime = Math.Max(0, Math.Min(10, g("draw", c.DrawTime))); c.Spin = Math.Max(0, Math.Min(5, g("spin", c.Spin)));
-                c.Length = Math.Max(0.1, g("len", c.Length)); c.W = Math.Max(10, g("w", c.W / w) * w); c.H = Math.Max(10, g("h", c.H / h) * h); c.X = g("x", c.X / w) * w; c.Y = g("y", c.Y / h) * h;
+                c.Length = Math.Max(0.1, g("len", c.Length)); c.W = Math.Max(10, g("w", c.W / w) * w); c.H = Math.Max(10, g("h", c.H / h) * h); c.X = g("x", c.X / w) * w; c.Y = g("y", c.Y / h) * h; c.Roundness = Math.Max(-1, Math.Min(1, g("round", c.Roundness)));
             }
             else if (c.Kind == VKind.SlideCallout)
             {
@@ -201,6 +201,7 @@ namespace SnapLite
         public string TransIn = "", TransOut = ""; public double TransInLen = VTrans.DefaultLen, TransOutLen = VTrans.DefaultLen; public bool TransInSpan, TransOutSpan;      // Span: across the cut to the clip touching that side
         public List<VZoom> Zooms = new List<VZoom>(); public List<VMove> Moves = new List<VMove>(); public bool TextCenter;      // Moves: a Box's animation; TextCenter: a slide-in callout's lines are centred
         // the custom annotations' own timing: how long a box takes to draw itself; how long a callout takes to slide, and how fast it types
+        public double Roundness = -1;      // a box's corners: 0 square .. 1 a capsule (half the shorter side); -1: as in the example video (about 4 line widths)
         public double DrawTime = 0.5, SlideTime = 0.5, TypeSpeed = 22;      // DrawTime: how long a box takes to fade in, and to fade out at its end
         public double Spin = 0.85;      // once a box has drawn itself, its dashes keep moving round it counter-clockwise, this many dash lengths a second (0: they stay still)
         // the slide-in callout's text with its formatting (null: Text in one style), and its size set by hand (0: fitted to the text)
@@ -907,7 +908,7 @@ namespace SnapLite
                     // It fades in where it is, its dashes move round it counter-clockwise from the moment it appears, and it fades out at its end.
                     double fin = c.DrawTime <= 0.01 ? 1 : Math.Max(0, Math.Min(1, (t - c.Start) / c.DrawTime)), fout = c.DrawTime <= 0.01 ? 1 : Math.Max(0, Math.Min(1, (c.End - t) / c.DrawTime));
                     double fa = alpha * Math.Min(fin, fout); if (fa <= 0.003) break;
-                    float rad = Math.Max(0, Math.Min(th * 3.9f, Math.Min(r.Width, r.Height) / 2 - th));
+                    float rad = c.Roundness >= 0 ? (float)(Math.Min(1.0, c.Roundness) * Math.Min(r.Width, r.Height) / 2) : Math.Max(0, Math.Min(th * 3.9f, Math.Min(r.Width, r.Height) / 2 - th));
                     using (var path = new GraphicsPath())
                     {
                         if (rad < 1) path.AddRectangle(r);

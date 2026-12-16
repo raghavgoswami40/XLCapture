@@ -23,6 +23,7 @@ namespace SnapLite
             if (args.Length >= 1 && args[0] == "--install-skill") return SkillInstaller.EnsureInstalled() ? 0 : 1;      // used by the installer
             if (args.Length >= 1 && args[0] == "--register-files") { FileTypes.Register(); return 0; }                   // used by the installer: .xlvideo opens in the video editor
 #if DEVCHECKS      // the test switches change settings and the library on purpose: they must not touch the person's own
+            AppDomain.CurrentDomain.UnhandledException += delegate(object so, UnhandledExceptionEventArgs ue) { try { System.IO.File.WriteAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "xlcapture-dev-crash.txt"), DateTime.Now + Environment.NewLine + ue.ExceptionObject); } catch { } };      // a crash in a test run says what it was
             Settings.DevFile = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "xlcapture-dev-settings.txt"); LibraryStore.DevFile = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "xlcapture-dev-library.txt");
 #endif
             Settings.Load(); Hub.LoadProfiles();
@@ -70,6 +71,8 @@ namespace SnapLite
             if (args.Length >= 1 && args[0] == "--video-editor-test") return DevChecks.VideoEditorTest(args);
             if (args.Length >= 1 && args[0] == "--library-timing") return DevChecks.LibraryTiming(args);
             if (args.Length >= 1 && args[0] == "--video-studio-test") return DevChecks.VideoStudioTest(args);
+            if (args.Length >= 1 && args[0] == "--video-view-shot") return DevChecks.VideoViewShot(args);
+            if (args.Length >= 1 && args[0] == "--session-video-test") return DevChecks.SessionVideoTest(args);
             if (args.Length >= 1 && args[0] == "--annotation-look") return DevChecks.AnnotationLook(args);
             if (args.Length >= 1 && args[0] == "--theme-shot") return DevChecks.ThemeShot(args);
             if (args.Length >= 1 && args[0] == "--stitch-test") return DevChecks.StitchTest(args);

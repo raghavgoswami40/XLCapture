@@ -25,7 +25,7 @@ namespace SnapLite
         readonly ToolTip tips = new ToolTip(); Label zoomLabel; readonly Panel tools; TextBox inline; SessionStep inlineFor; readonly ComboBox pictureBox; readonly Label pictureLabel;
         readonly ToolStripMenuItem bDup, bMerge, bSplit, bCrop, bWhole, bPaste, bOriginal, bDelScreen, bPics, bPdf, bPpt;
         ToolStripMenuItem bGroup, bAbove, bRename, bTakeOut, bUngroup, bDelShape, bDelShapes;
-        readonly FlatButton bUndo, bApply, bCancelCrop, cropBtn; readonly FlatButton[] menuButtons;
+        readonly FlatButton bUndo, bApply, bCancelCrop, cropBtn, bOpenVideo; readonly FlatButton[] menuButtons;
         public ToolStripItem[] ShareItems { get; private set; }        // what the editor's Share button offers while a session is open
         List<List<SessionStep>> groups = new List<List<SessionStep>>();
         int screen; SessionStep current; bool loading;
@@ -138,6 +138,7 @@ namespace SnapLite
             barL.Controls.Add(screenLabel);
             mk(barL, "", Ic.Chevron, "Next screen", delegate { if (screen < groups.Count - 1) { current = null; ShowScreen(screen + 1); SelectGroupRow(screen); } }, false, 32);
             barL.Controls.Add(new Panel { Width = Dpi.S(14), Height = 4 });
+            bOpenVideo = mk(barL, "Open video", Ic.Video, "Open the video of this recording in the video editor (made when Also record a video is on)", OpenSessionVideo, false, 32);
             mk(barL, "Edit this screen", Ic.EditBox, "Open this screen in the editor with its boxes and numbers as editable objects", EditScreen, false, 32);
             Func<Ic, string, double, FlatButton> zb = delegate(Ic ic, string tip, double f) { return mk(barR, "", ic, tip, delegate { ZoomAt(f, new Point(preview.Width / 2, preview.Height / 2)); }, false, 32); };
             zb(Ic.ZoomOut, "Zoom out (Ctrl + mouse wheel, or pinch on the touchpad)", 1 / 1.25);
@@ -175,6 +176,8 @@ namespace SnapLite
             bUngroup = MenuItem(taskMenu, "Ungroup the task", "Remove the task: its screens stay, without a task", UngroupTask);
             var exportMenu = NewMenu();
             MenuItem(exportMenu, "Share session...", "Save a copy that only XL-Capture can open, to send to a colleague", ShareSession);
+            MenuItem(exportMenu, "Session video (MP4)...", "Save the video of this recording, filmed while the session was recorded (Also record a video, on the capture window's Session tab)", SaveSessionVideo);
+            MenuItem(exportMenu, "Open the session video in the video editor", "Trim it, add callouts and zooms, and export it", OpenSessionVideo);
             exportMenu.Items.Add(new ToolStripSeparator());
             bPics = MenuItem(exportMenu, "Pictures...", "Save every screen, marked up, as PNG files", ExportPictures);
             bPdf = MenuItem(exportMenu, "PDF guide...", "One page per screen: the session name as the title, the task as the subtitle, then the screenshot as it looks under Appearance", delegate { ExportPdf(); });
@@ -1244,6 +1247,33 @@ namespace SnapLite
             Rebuild(screen); SelectStep(s);
         }
         void Say(string m) { if (Message != null) Message(m); }
+        // the session's video: the one it was saved with, or one beside it with its name
+        internal string SessionVideoPath()
+        {
+            if (Doc == null) return null;
+            if (!string.IsNullOrEmpty(Doc.Video) && System.IO.File.Exists(Doc.Video)) return Doc.Video;
+            if (!string.IsNullOrEmpty(Doc.Path)) { var p = SessionVideo.VideoPathFor(Doc.Path); if (System.IO.File.Exists(p)) return p; }
+            return null;
+        }
+        bool NoVideo()
+        {
+            if (SessionVideoPath() != null) return false;
+            bool making = Doc != null && !string.IsNullOrEmpty(Doc.Video) && SessionVideo.Running;
+            MessageBox.Show(FindForm(), making ? "The video of this session is still being made. Try again in a moment." : "This session has no video. A video is made when \"Also record a video (MP4)\" is on (the capture window's Session tab) while the session is recorded.", "Session video", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return true;
+        }
+        void SaveSessionVideo()
+        {
+            if (NoVideo()) return; var v = SessionVideoPath();
+            string name = new string((Doc.Name ?? "Session").Where(c => !System.IO.Path.GetInvalidFileNameChars().Contains(c)).ToArray()).Trim(); if (name.Length == 0) name = "Session";
+            using (var d = new SaveFileDialog { Title = "Save the session video", Filter = "MP4 video|*.mp4", FileName = name + ".mp4", InitialDirectory = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads") })
+            {
+                if (d.ShowDialog(FindForm()) != DialogResult.OK) return;
+                try { System.IO.File.Copy(v, d.FileName, true); Say("Saved the session video as " + System.IO.Path.GetFileName(d.FileName)); }
+                catch (Exception ex) { MessageBox.Show(FindForm(), "The video could not be saved: " + ex.Message, "Session video"); }
+            }
+        }
+        void OpenSessionVideo() { if (NoVideo()) return; VideoEditorForm.OpenVideo(SessionVideoPath()); }
 
         DateTime nudgeAt; SessionStep nudged;
         bool NudgeStep(Keys keyData)

@@ -49,6 +49,7 @@ contextBridge.exposeInMainWorld('xl', {
   // sessions: the recording panel, the hidden page that watches a screen, and the session editor
   sessionCmd: (c) => ipcRenderer.send('session:cmd', c),
   sessionState: () => ipcRenderer.invoke('session:state'),
+  sessionCursor: () => ipcRenderer.invoke('session:cursor'),
   onSessionState: on('session:state'),
   grabReady: (v) => ipcRenderer.send('grab:ready', v),
   grabReply: (n, result) => ipcRenderer.send('grab:reply', { n, result }),

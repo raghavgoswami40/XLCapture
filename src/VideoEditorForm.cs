@@ -944,7 +944,8 @@ namespace SnapLite
                     }
                     if (c.Kind == VKind.Callout) Colour("Edge colour", c.Color, v => c.Color = v, w);
                 }
-                if (c.Kind == VKind.Arrow || c.Kind == VKind.Rect || c.Kind == VKind.Ellipse || c.Kind == VKind.Highlight || c.Kind == VKind.Box) { PSub("Look", w); Colour("Colour", c.Color, v => c.Color = v, w); if (c.Kind != VKind.Highlight) Num(c.Kind == VKind.Box ? "Line width" : "Thickness", c.Thickness, 1, 80, 0, v => c.Thickness = v, w); if (c.Kind == VKind.Rect) Colour("Fill", c.Fill, v => c.Fill = v, w, true); }
+                if (c.Kind == VKind.Arrow || c.Kind == VKind.Rect || c.Kind == VKind.Ellipse || c.Kind == VKind.Highlight || c.Kind == VKind.Box) { PSub("Look", w); Colour("Colour", c.Color, v => c.Color = v, w); if (c.Kind != VKind.Highlight) Num(c.Kind == VKind.Box ? "Line width" : "Thickness", c.Thickness, 1, 80, 0, v => c.Thickness = v, w);
+                    if (c.Kind == VKind.Box) { var br = VRender.BoxOf(project, c); double auto = Math.Min(Math.Max(0, Math.Min(c.Thickness * 3.9, Math.Min(br.Width, br.Height) / 2 - c.Thickness)), Math.Min(br.Width, br.Height) / 2) / Math.Max(1.0, Math.Min(br.Width, br.Height) / 2); Num("Corner roundness (%)", (c.Roundness >= 0 ? c.Roundness : auto) * 100, 0, 100, 0, v => c.Roundness = v / 100, w); PNote("0 is square corners, 100 is the ends fully round.", w); } if (c.Kind == VKind.Rect) Colour("Fill", c.Fill, v => c.Fill = v, w, true); }
                 if (c.Kind == VKind.Blur) { PSub("Blur", w); Num("Strength", c.Thickness, 2, 60, 0, v => c.Thickness = v, w); }
                 PSub("Position", w);
                 if (c.HasMedia) Num("Scale %", c.Scale * 100, 5, 800, 0, v => c.Scale = v / 100, w);
@@ -1084,6 +1085,7 @@ namespace SnapLite
         }
         void UpdateTime() { timeLabel.Text = VTimeline.Clock(timeline.Time) + " / " + VTimeline.Clock(project.Duration); if (zoomBox != null && !zoomBox.IsDisposed) zoomBox.Invalidate(); }
         void TogglePlay() { if (playing) StopPlay(); else StartPlay(); }
+        bool uiTickWired;
         void StartPlay()
         {
             double d = project.Duration; if (d <= 0.05) { Say("Add something to the timeline first."); return; }
@@ -1105,6 +1107,7 @@ namespace SnapLite
                 return n;
             });
             audio = wp; started.Restart(); play.StartPresenting();
+            if (!uiTickWired) { uiTickWired = true; uiTick.Tick += delegate { UiShow(); }; } uiTick.Start();
         }
         // a new picture is on screen (called on the presenter thread): the playhead, the time and the canvas follow on the window's own thread, once for however many arrived
 #if DEVCHECKS
@@ -1116,12 +1119,12 @@ namespace SnapLite
             lock (PresentStamps) PresentStamps.Add(Now());
 #endif
             uiT = t;
-            if (System.Threading.Interlocked.Exchange(ref uiPending, 1) == 0) { try { BeginInvoke((Action)UiShow); } catch (Exception) { } }
+            uiPending = 1;      // shown by uiTick: a timer's message waits behind clicks and keys, where a posted one (BeginInvoke) goes before them and Pause could never be clicked
         }
-        void OnPresentedOld(double t) { uiT = t; if (System.Threading.Interlocked.Exchange(ref uiPending, 1) == 0) { try { BeginInvoke((Action)UiShow); } catch (Exception) { } } }
+        readonly Timer uiTick = new Timer { Interval = 15 };
         void UiShow()
         {
-            uiPending = 0; if (!playing || play == null) return;
+            if (System.Threading.Interlocked.Exchange(ref uiPending, 0) == 0 || !playing || play == null) return;
 #if DEVCHECKS
             UiStamps.Add(Now());
 #endif
@@ -1138,7 +1141,7 @@ namespace SnapLite
         void OnPlayEnded() { try { BeginInvoke((Action)delegate { if (!playing) return; StopPlay(); SetTime(project.Duration, false); }); } catch (Exception) { } }
         void StopPlay()
         {
-            if (!playing) return; playing = false; canvas.Live = null;
+            if (!playing) return; playing = false; canvas.Live = null; uiTick.Stop();
             var pb = play; play = null; if (pb != null) { pb.Presented -= OnPresented; pb.Ended -= OnPlayEnded; pb.Dispose(); }      // the pictures first: its threads read the sound's position
             if (audio != null) { audio.Restart(null); audio = null; soundIdle.Stop(); soundIdle.Start(); }      // silent at once; the device stays open a while for the next Play
             playBtn.Icon = Ic.Play; playBtn.AccessibleName = "Play"; playBtn.Invalidate(); canvas.Invalidate();

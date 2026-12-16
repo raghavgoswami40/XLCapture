@@ -38,7 +38,7 @@ namespace SnapLite
         public static Color VidHighlightColor = ColorTranslator.FromHtml("#E2F200"), VidClickColor = ColorTranslator.FromHtml("#9A9A9A");
         public static string QuickTheme = "Light table";
         public static string SesTarget = "all", SesOpenIn = "editor";     // all | monitor | region | window
-        public static bool SesTyping = true, SesScroll = true;
+        public static bool SesTyping = true, SesScroll = true, SesVideo = true, SesVideoMic = false, SesVideoSys = false;      // SesVideoMic, SesVideoSys: the session video's sound (microphone, what the PC plays). SesVideo: a session also films the screen, saved as an MP4 beside it
         public static string SesProcFile = "", SesProcCode = "", SesProcTitle = "", SlideTemplate = "", SlideExisting = "";     // the procedure a session follows (file, activity code, its title), and the slide template for the slide pack
         public static bool AskDelete = true;
         public static bool DarkMode;      // the whole app in its dark theme
@@ -77,7 +77,7 @@ namespace SnapLite
                         case "vidhl": VidHighlight = v == "1"; break; case "vidclick": VidClick = v == "1"; break; case "vidcam": VidCamera = v == "1"; break; case "vidsys": VidSysAudio = v == "1"; break;
                         case "vidhlcolor": try { VidHighlightColor = ColorTranslator.FromHtml(v); } catch { } break; case "vidclickcolor": try { VidClickColor = ColorTranslator.FromHtml(v); } catch { } break;
                         case "sesprocfile": SesProcFile = v; break; case "sesproccode": SesProcCode = v; break; case "sesproctitle": SesProcTitle = v; break; case "slidetemplate": SlideTemplate = v; break; case "slideexisting": SlideExisting = v; break;
-                        case "sestarget": SesTarget = v; break; case "sesopen": SesOpenIn = v; break; case "sestyping": SesTyping = v == "1"; break; case "sesscroll": SesScroll = v == "1"; break;
+                        case "sestarget": SesTarget = v; break; case "sesopen": SesOpenIn = v; break; case "sestyping": SesTyping = v == "1"; break; case "sesscroll": SesScroll = v == "1"; break; case "sesvideo": SesVideo = v != "0"; break; case "sesvidmic": SesVideoMic = v == "1"; break; case "sesvidsys": SesVideoSys = v == "1"; break;
                         default: if (k.StartsWith("hk.")) Hotkeys[k.Substring(3)] = v; else if (k.StartsWith("annodef.") && v.Length > 0) AnnoDefaults[k.Substring(8)] = v; break;
                     }
                 }
@@ -96,7 +96,7 @@ namespace SnapLite
                 sb.AppendLine("preview=" + (PreviewInEditor ? 1 : 0)); sb.AppendLine("clip=" + (CopyToClip ? 1 : 0)); sb.AppendLine("delayon=" + (DelayOn ? 1 : 0));
                 sb.AppendLine("viddelay=" + VidDelay); sb.AppendLine("vidsel=" + VidSel); sb.AppendLine("vidfmt=" + VidFormat); sb.AppendLine("vidopen=" + VidOpenIn);
                 sb.AppendLine("vidcursor=" + (VidCursor ? 1 : 0)); sb.AppendLine("mic=" + (MicOn ? 1 : 0)); sb.AppendLine("qtheme=" + QuickTheme);
-                sb.AppendLine("sestarget=" + SesTarget); sb.AppendLine("sesopen=" + SesOpenIn); sb.AppendLine("sestyping=" + (SesTyping ? 1 : 0)); sb.AppendLine("sesscroll=" + (SesScroll ? 1 : 0));
+                sb.AppendLine("sestarget=" + SesTarget); sb.AppendLine("sesopen=" + SesOpenIn); sb.AppendLine("sestyping=" + (SesTyping ? 1 : 0)); sb.AppendLine("sesscroll=" + (SesScroll ? 1 : 0)); sb.AppendLine("sesvideo=" + (SesVideo ? 1 : 0)); sb.AppendLine("sesvidmic=" + (SesVideoMic ? 1 : 0)); sb.AppendLine("sesvidsys=" + (SesVideoSys ? 1 : 0));
                 sb.AppendLine("sesprocfile=" + SesProcFile); sb.AppendLine("sesproccode=" + SesProcCode); sb.AppendLine("sesproctitle=" + SesProcTitle); sb.AppendLine("slidetemplate=" + SlideTemplate); sb.AppendLine("slideexisting=" + SlideExisting);
                 sb.AppendLine("updday=" + UpdateCheckedDay); sb.AppendLine("updskip=" + UpdateSkip); sb.AppendLine("askdelete=" + (AskDelete ? 1 : 0)); sb.AppendLine("dark=" + (DarkMode ? 1 : 0)); sb.AppendLine("lookdefault=" + DefaultLookPreset);
                 foreach (var cp in ColorPresets) sb.AppendLine("cpreset=" + string.Join("|", cp));

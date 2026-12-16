@@ -809,6 +809,35 @@ namespace SnapLite
             foreach (var t in new[] { 0.05, 0.1, 0.2, 0.3, 0.45, 0.6, 0.8, 1.2, 2.0, co.Length - 0.1 }) shot(pp, t, "callout-" + t.ToString("0.00"));
             Console.WriteLine("annotation look: " + n + " pictures in " + dir + "; callout lasts " + co.Length.ToString("0.0") + " s"); return 0;
         }
+        // a session's video: filmed while recording, not while paused, saved as an MP4, and remembered by the session
+        public static int SessionVideoTest(string[] args)
+        {
+            var log = new System.Text.StringBuilder(); int fails = 0;
+            Action<bool, string> check = delegate(bool good, string what) { log.AppendLine((good ? "PASS " : "FAIL ") + what); if (!good) fails++; File.WriteAllText(args[1], log.ToString()); };
+            try
+            {
+                var scr = Screen.PrimaryScreen.Bounds; var area = new Rectangle(scr.X, scr.Y, 640, 360);
+                check(SessionVideo.AreaFor("area", area, IntPtr.Zero) == area && SessionVideo.AreaFor("all", Rectangle.Empty, IntPtr.Zero).Width > 0, "the film covers the chosen area, or a whole monitor");
+                Settings.SesVideoSys = SystemAudio.Available; Settings.SesVideoMic = false;      // with what the PC plays as its sound
+                SessionVideo.Start(area); System.Threading.Thread.Sleep(1500);
+                SessionRecorder.Paused = true; System.Threading.Thread.Sleep(1500); SessionRecorder.Paused = false;      // a pause: not filmed
+                System.Threading.Thread.Sleep(1000);
+                string mp4 = Path.Combine(Path.GetTempPath(), "xlc-session-video-test.mp4"); if (File.Exists(mp4)) File.Delete(mp4);
+                string made = null, err = null; var doneEv = new System.Threading.ManualResetEvent(false);
+                SessionVideo.Finish(mp4, delegate(string m, string e) { made = m; err = e; doneEv.Set(); });
+                doneEv.WaitOne(60000);
+                check(made == mp4 && File.Exists(mp4), "the film is saved as an MP4 (" + (err ?? "ok") + ")");
+                if (File.Exists(mp4)) { var info = MediaInfo.Read(mp4); check(info.HasVideo && info.Duration > 1.8 && info.Duration < 3.4 && info.Width == 640 && info.Height == 360, "it lasts about the 2.5 s recorded, the pause left out (" + info.Duration.ToString("0.00") + " s, " + info.Width + "x" + info.Height + ")"); check(!SystemAudio.Available || info.HasAudio, "it has a sound track when system audio is on (" + (SystemAudio.Available ? "sound " + info.HasAudio : "no sound device") + ")"); File.Delete(mp4); }
+                SessionVideo.Start(area); System.Threading.Thread.Sleep(500); SessionVideo.Discard(); check(!SessionVideo.Running, "a cancelled session's film is thrown away");
+                var doc = new SessionDoc { Id = SessionDoc.NewId(), Name = "Video test", Video = @"C:\videos\test.mp4" };
+                doc.Steps.Add(new SessionStep { Id = "a", Seq = 1, BreakBefore = true, Box = new Rectangle(10, 10, 50, 20), Frame = SessionDoc.Encode(new Bitmap(100, 80)), Vw = 100, Vh = 80 });
+                string sp = Path.Combine(Path.GetTempPath(), "xlc-session-video-test.clicktrail"); doc.SaveShared(sp); var back = SessionDoc.Load(sp); File.Delete(sp);
+                check(back.Video == doc.Video, "the session remembers its video (" + back.Video + ")");
+            }
+            catch (Exception ex) { check(false, "THROWN " + ex); }
+            log.AppendLine(fails == 0 ? "ALL PASSED" : fails + " FAILED"); File.WriteAllText(args[1], log.ToString());
+            return fails == 0 ? 0 : 1;
+        }
         public static int VideoStudioTest(string[] args)
         {
             string video = args[1], outDir = args[2], logPath = args.Length > 3 ? args[3] : null; Directory.CreateDirectory(outDir); int fails = 0;
@@ -863,6 +892,14 @@ namespace SnapLite
                 f.SeekForTest(Math.Min(2.0, clip.Length / 3));
             }
             check(bx.DrawTime == 0.5, "a new box fades in over half a second");
+            {
+                // the box's corners can be made square or fully round: the very corner of a square box is inked, and the corner of a box with round ends is empty
+                double sp0 = bx.Spin, rd0 = bx.Roundness; bx.Spin = 0; double tR = bx.Start + 0.9; var brr = VRender.BoxOf(p, bx); int cx0 = (int)Math.Round(brr.X / 2), cy0 = (int)Math.Round(brr.Y / 2);
+                Func<Bitmap, int> corner = delegate(Bitmap q) { int n = 0; for (int y = cy0 - 1; y <= cy0 + 3; y++) for (int x = cx0 - 1; x <= cx0 + 3; x++) if (isBox(q.GetPixel(x, y))) n++; return n; };
+                bx.Roundness = 0; int sq; using (var q = annoAt(tR)) sq = corner(q); bx.Roundness = 1; int cap; using (var q = annoAt(tR)) cap = corner(q);
+                check(sq > 0 && cap == 0, "a box with square corners is inked in its corner, and one with fully round ends is not (" + sq + " and " + cap + " dots)");
+                bx.Spin = sp0; bx.Roundness = rd0;
+            }
             {
                 // a zoom in on the right side grows out from the right edge at once (a true zoom about a fixed point), not into the middle first
                 var zc = new VClip(); zc.Zooms.Add(new VZoom { At = 0, Len = 1, Scale = 2, Cx = 0.9, Cy = 0.5, Ease = "linr" });
@@ -2024,6 +2061,15 @@ namespace SnapLite
             d.Close(); return 0;
         }
         // the session editor with rounded boxes and a step selected (its round corner dot shows), then the step's right-click menu. args: --round-shot <prefix> <session.clicktrail> <folder>
+        // the editor with a video open, photographed: --video-view-shot <video> <png>
+        public static int VideoViewShot(string[] args)
+        {
+            var hub = new Hub(); hub.Show(); Application.DoEvents();
+            EditorForm.ShowVideo(args[1]); var f = EditorForm.Main; f.StartPosition = FormStartPosition.Manual; f.Location = new Point(30, 30);
+            for (int i = 0; i < 60; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(50); }
+            using (var b = Shot(f)) b.Save(args[2], ImageFormat.Png);
+            Console.WriteLine("size " + f.Width + "x" + f.Height); hub.Quit(); return 0;
+        }
         public static int RoundShot(string[] args)
         {
             var log = new System.Text.StringBuilder(); string where = "start";
@@ -2048,7 +2094,8 @@ namespace SnapLite
                 menu.Close(); where = "share menu";
                 var shareBtn = (ToolStripDropDownButton)typeof(EditorForm).GetField("shareBtn", nb).GetValue(f); shareBtn.ShowDropDown(); for (int i = 0; i < 25; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
                 using (var b = Shot(f)) b.Save(args[1] + "-share.png", ImageFormat.Png); shareBtn.HideDropDown();
-                sv.Doc.Dirty = false; where = "quit"; log.AppendLine("done"); File.WriteAllText(args[1] + ".txt", log.ToString()); hub.Quit();
+                menu.Dispose(); shareBtn.DropDown.Dispose(); for (int i = 0; i < 10; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }      // the menus are let go of before the program ends
+                sv.Doc.Dirty = false; where = "quit"; log.AppendLine("done"); File.WriteAllText(args[1] + ".txt", log.ToString()); hub.Quit(); log.AppendLine("quit returned"); File.WriteAllText(args[1] + ".txt", log.ToString());
             }
             catch (Exception ex) { log.AppendLine("FAILED at " + where + ": " + ex); File.WriteAllText(args[1] + ".txt", log.ToString()); return 1; }
             return 0;

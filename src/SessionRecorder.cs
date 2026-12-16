@@ -130,6 +130,7 @@ namespace SnapLite
             kbHook = Native.SetWindowsHookEx(13, kbProc, mod, 0);
             if (mouseHook == IntPtr.Zero) { Hub.Toast("Session recording could not start", "Windows refused the mouse hook."); Cleanup(); return; }
             Active = true; Paused = false;
+            videoArea = SessionVideo.AreaFor(mode, area, window); if (Settings.SesVideo) SessionVideo.Start(videoArea);      // the screen is filmed too, as an MP4
             var barArea = area.IsEmpty ? Screen.FromPoint(Cursor.Position).Bounds : area;
             // On another monitor, when there is one (never the one being recorded): with a procedure the checklist, without one the recording panel. Both show the step count
             // and have Pause and Stop. With one monitor only, the small recording bar has them. All are laid out in the startup scale and stretched by Windows.
@@ -154,6 +155,7 @@ namespace SnapLite
                 else if (plan != null) ResumePlan();
             }
         }
+        static Rectangle videoArea;
         static string resumePath;        // the saved session being continued, if any: starting again goes back to it as it was saved
         // Ask before throwing away what was recorded. Clicks and keys made while the question is open are not recorded.
         static bool AskToDiscard(string title, string text, string okText)
@@ -170,7 +172,7 @@ namespace SnapLite
             if (!AskToDiscard("Start this recording again?", "The " + n + (n == 1 ? " step" : " steps") + " recorded so far will be thrown away" + (resumePath != null ? " (the saved session goes back to how it was)" : "") + ", and your next click will be step 1.", "Start again")) return;
             var reset = new ManualResetEvent(false);
             Post(delegate { try { lock (gate) { if (scrollTimer != null) scrollTimer.Change(Timeout.Infinite, Timeout.Infinite); InitRecording(resumePath != null ? SessionDoc.Load(resumePath) : null); } } finally { reset.Set(); } });
-            reset.WaitOne(5000); RefreshBars();
+            reset.WaitOne(5000); if (SessionVideo.Running) SessionVideo.Start(videoArea); RefreshBars();
             Hub.Toast("Recording started again", "The earlier steps were thrown away. Your next click is step 1.");
         }
         // Stop recording and throw it away: nothing is saved and the editor does not open. A saved session being continued stays as it was saved.
@@ -179,7 +181,7 @@ namespace SnapLite
             if (!Active || picking) return;
             int n = Count;
             if (!AskToDiscard("Cancel this recording?", "The " + n + (n == 1 ? " step" : " steps") + " recorded so far will be thrown away. Nothing is saved.", "Cancel recording")) return;
-            Active = false; Paused = false;
+            Active = false; Paused = false; SessionVideo.Discard();
             Unhook();
             if (queue != null) queue.CompleteAdding();
             if (worker != null) worker.Join(3000);
@@ -252,12 +254,26 @@ namespace SnapLite
             if (recPanel != null) { recPanel.Close(); recPanel = null; }
             var finished = doc; Cleanup();
             if (Hub.Instance != null) { Hub.Instance.UpdateCaptureButton(); Hub.Instance.RestoreAfterSession(); }       // the capture window comes back first, so the editor that opens next is the one in front
-            if (finished == null || finished.Steps.Count == 0) { Hub.Toast("Nothing recorded", "No clicks landed in the area being recorded."); return; }
+            if (finished == null || finished.Steps.Count == 0) { SessionVideo.Discard(); Hub.Toast("Nothing recorded", "No clicks landed in the area being recorded."); return; }
             finished.Renumber();
             try
             {
                 Directory.CreateDirectory(Settings.Folder);
-                string path = !string.IsNullOrEmpty(finished.Path) && File.Exists(finished.Path) ? finished.Path : finished.DefaultPath(Settings.Folder); finished.Save(path);
+                string path = !string.IsNullOrEmpty(finished.Path) && File.Exists(finished.Path) ? finished.Path : finished.DefaultPath(Settings.Folder);
+                string mp4 = null;
+                if (SessionVideo.Running)
+                {
+                    // the film goes beside the session, with its name; a continued session keeps its earlier film and gets a second one
+                    mp4 = SessionVideo.VideoPathFor(path); if (File.Exists(mp4)) mp4 = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path), System.IO.Path.GetFileNameWithoutExtension(path) + " - continued " + DateTime.Now.ToString("yyyy-MM-dd HH.mm.ss") + ".mp4");
+                    finished.Video = mp4;
+                }
+                finished.Save(path);
+                if (mp4 != null)
+                    SessionVideo.Finish(mp4, delegate(string made, string err)
+                    {
+                        if (made != null) { LibraryStore.Touch(made); var hb = Hub.Instance; if (hb != null) try { hb.BeginInvoke((Action)delegate { hb.RefreshRecent(); }); } catch { } Hub.Toast("Session video saved", System.IO.Path.GetFileName(made)); }
+                        else Hub.Toast("The session video could not be saved", err ?? "");
+                    });
                 LibraryStore.Touch(path);
                 if (Hub.Instance != null) Hub.Instance.RefreshRecent();
                 if (Settings.SesOpenIn == "folder") Process.Start("explorer.exe", "/select,\"" + path + "\"");

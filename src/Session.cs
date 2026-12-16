@@ -130,6 +130,7 @@ namespace SnapLite
         public Dictionary<string, object> ExtraStyle;
         // the procedure this session was learned from: { name, steps:[text...], params:{ slot:{ type, default } } }
         public Dictionary<string, object> Procedure;
+        public string Video;        // the MP4 of the recording (when the session was filmed): its full path
 
         // the input slots a replay asks for: every step's Param, then any declared in the procedure, in order
         public List<string> ParamNames()
@@ -234,6 +235,7 @@ namespace SnapLite
                 { "session", new Dictionary<string, object> { { "id", Id }, { "name", Name }, { "startedAt", (long)(StartedAt.ToUniversalTime() - new DateTime(1970, 1, 1)).TotalMilliseconds } } },
                 { "style", style }, { "records", recs } };
             if (Procedure != null) header["procedure"] = Procedure;
+            if (!string.IsNullOrEmpty(Video)) header["video"] = Video;
             var json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(header);
             var hb = Encoding.UTF8.GetBytes(json);
             string tmp = path + ".tmp";
@@ -284,6 +286,7 @@ namespace SnapLite
                 doc.Name = S(sess, "name"); if (doc.Name.Length == 0) doc.Name = System.IO.Path.GetFileNameWithoutExtension(path);
                 object st; if (sess.TryGetValue("startedAt", out st) && st != null) { try { doc.StartedAt = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(Convert.ToDouble(st)).ToLocalTime(); } catch { } }
                 if (h.ContainsKey("procedure")) doc.Procedure = h["procedure"] as Dictionary<string, object>;
+                { var vid = S(h, "video"); if (vid.Length > 0) doc.Video = vid; }
                 var style = h.ContainsKey("style") ? h["style"] as Dictionary<string, object> : null;
                 if (style != null)
                 {

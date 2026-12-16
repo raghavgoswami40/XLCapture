@@ -2,6 +2,7 @@
 // screenshot shows the screen as it was a moment BEFORE the click reached the app. The app (electron/sessions.cjs) asks it for
 // that picture, and it also decides whether a step is still on the same screen: the earlier steps' boxes must look the same.
 import { xl } from './api';
+import { CursorTrack, drawCursor, type Fx } from './cursor';
 
 interface Frame { t: number; bmp: ImageBitmap }
 type Rect = { x: number; y: number; w: number; h: number };
@@ -71,6 +72,55 @@ export default async function grabber() {
     return true;
   };
 
+  // ---- the session's video: this stream recorded (cropped to the area chosen), with the highlight and click rings drawn in, and the microphone when asked
+  const MIMES = ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4;codecs=avc1,opus', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'];
+  const mime = MIMES.find((x) => MediaRecorder.isTypeSupported(x)) ?? '', vext = mime.startsWith('video/mp4') ? 'mp4' : 'webm';
+  let vrec: MediaRecorder | null = null, vchunks: Blob[] = [], vdraw = 0, vpoll = 0, vmic: MediaStream | null = null, vpaused = false, velapsed = 0, vsince = 0, vstopped: Promise<void> | null = null;
+  let vtrack = new CursorTrack(), vopts: any = null;
+  const vnow = () => (velapsed + (vpaused || !vsince ? 0 : performance.now() - vsince)) / 1000;
+  async function startVideo(m: any) {
+    dropVideo(); vopts = m; vchunks = []; vtrack = new CursorTrack(); vpaused = false; velapsed = 0;
+    const sx = video.videoWidth / m.bounds.width, sy = video.videoHeight / m.bounds.height;
+    const src = m.rect ? { x: Math.round(m.rect.x * sx), y: Math.round(m.rect.y * sy), w: Math.round(m.rect.width * sx), h: Math.round(m.rect.height * sy) } : { x: 0, y: 0, w: video.videoWidth, h: video.videoHeight };
+    const k = Math.min(1, 1920 / src.w), cw = Math.max(2, Math.round(src.w * k) & ~1), ch = Math.max(2, Math.round(src.h * k) & ~1);
+    const canvas = document.createElement('canvas'); canvas.width = cw; canvas.height = ch;
+    const g = canvas.getContext('2d', { alpha: false })!;
+    const fx: Fx = { pointer: false, highlight: !!m.fx?.highlight, hlColor: m.fx?.hlColor ?? '#FFD400', clicks: !!m.fx?.clicks, clickColor: m.fx?.clickColor ?? '#D62B2B', size: 1 };
+    vtrack.rec = { highlight: fx.highlight, clicks: fx.clicks, hlColor: fx.hlColor, clickColor: fx.clickColor, own: false, dpi: cw / (m.rect?.width ?? m.bounds.width) };
+    const paint = () => { g.drawImage(video, src.x, src.y, src.w, src.h, 0, 0, cw, ch); drawCursor(g, cw, ch, vtrack, vnow(), fx); };
+    paint(); vdraw = window.setInterval(paint, 1000 / 24);
+    const tracks: MediaStreamTrack[] = [canvas.captureStream(24).getVideoTracks()[0]];
+    if (m.mic) { try { vmic = await navigator.mediaDevices.getUserMedia({ audio: true }); tracks.push(...vmic.getAudioTracks()); } catch { vmic = null; } }
+    vrec = new MediaRecorder(new MediaStream(tracks), { mimeType: mime || undefined, videoBitsPerSecond: 4_000_000, audioBitsPerSecond: 128_000 });
+    vrec.ondataavailable = (e) => { if (e.data.size) vchunks.push(e.data); };
+    vstopped = new Promise<void>((res) => { vrec!.onstop = () => res(); });
+    vrec.start(1000); vsince = performance.now();
+    // where the pointer is, about sixty times a second (not while paused)
+    let busy = false;
+    vpoll = window.setInterval(async () => {
+      if (busy || vpaused || !vrec || vrec.state !== 'recording') return; busy = true;
+      try { const c = await xl.sessionCursor(); if (c && !vpaused) vtrack.add(vnow(), c.x, c.y, c.down); } finally { busy = false; }
+    }, 16);
+  }
+  function dropVideo() {
+    clearInterval(vdraw); clearInterval(vpoll);
+    if (vrec) { vrec.ondataavailable = null; vrec.onstop = null; if (vrec.state !== 'inactive') { try { vrec.stop(); } catch {} } vrec = null; }
+    vmic?.getTracks().forEach((t) => t.stop()); vmic = null; vchunks = [];
+  }
+  async function stopVideo() {
+    if (!vrec) return null;
+    clearInterval(vdraw); clearInterval(vpoll);
+    if (vrec.state !== 'inactive') vrec.stop();
+    await vstopped; vmic?.getTracks().forEach((t) => t.stop()); vmic = null; vrec = null;
+    const blob = new Blob(vchunks, { type: mime || 'video/webm' }); vchunks = [];
+    return { bytes: new Uint8Array(await blob.arrayBuffer()), ext: vext };
+  }
+  const pauseVideo = (p: boolean) => {
+    if (!vrec) return;
+    if (p && !vpaused) { vrec.pause(); velapsed += performance.now() - vsince; vpaused = true; }
+    else if (!p && vpaused) { vrec.resume(); vsince = performance.now(); vpaused = false; }
+  };
+
   xl.onGrabCommand(async (m: { n: number; cmd: string; [k: string]: any }) => {
     let result: unknown = null;
     try {
@@ -93,6 +143,11 @@ export default async function grabber() {
           bmp.close(); pending.delete(m.id);
         }
       } else if (m.cmd === 'reset') { groupFrame = null; anchors = []; result = true; }
+      else if (m.cmd === 'vstart') { await startVideo(m); result = { ok: !!vrec }; }
+      else if (m.cmd === 'vpause') { pauseVideo(true); result = true; }
+      else if (m.cmd === 'vresume') { pauseVideo(false); result = true; }
+      else if (m.cmd === 'vrestart') { const o = vopts; if (o) { await startVideo(o); } result = true; }
+      else if (m.cmd === 'vstop') result = await stopVideo();
     } catch (e) { result = { error: String((e as Error).message ?? e) }; }
     xl.grabReply(m.n, result);
   });

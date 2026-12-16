@@ -172,15 +172,30 @@ module.exports = function sessions(ctx) {
     S.axOk = !!(trust && trust.ok && trust.trusted !== false);
     try { uio = require('uiohook-napi').uIOhook; }
     catch (e) { abort(); dialog.showMessageBox({ type: 'warning', message: 'Session recording is not available.', detail: String(e.message ?? e) }); return; }
-    uio.on('mousedown', onDown); uio.on('wheel', onWheel); uio.on('keydown', onKey);
+    uio.on('mousedown', onDown); uio.on('wheel', onWheel); uio.on('keydown', onKey); uio.on('mousedown', btnDown); uio.on('mouseup', btnUp);
     try { uio.start(); } catch (e) { abort(); dialog.showMessageBox({ type: 'warning', message: 'Session recording could not start.', detail: String(e.message ?? e) }); return; }
     openPanel(display);
+    if (settings.sesVideo) {
+      // the screen is filmed too: the hidden page that watches the screen the session started on records it (the microphone with it, when that is on)
+      const g = S.grabbers.get(display.id);
+      if (g) { const ok = await ask(display.id, { cmd: 'vstart', rect: mode === 'area' ? rect : null, bounds: { width: display.bounds.width, height: display.bounds.height }, mic: !!settings.sesVideoMic,
+        fx: { highlight: !!settings.vidHighlight, hlColor: settings.vidHighlightColor, clicks: !!settings.vidClick, clickColor: settings.vidClickColor } }, 15000); if (ok && ok.ok) S.video = { display: display.id }; }
+    }
     updateTray();
     ctx.toast?.('Recording a session', 'Use the app you are documenting. Each click becomes a step.');
   }
+  // the button state, for the click rings in the session's video
+  const btnDown = (e) => { if (S && e.button === 1) S.down = true; }, btnUp = (e) => { if (S && e.button === 1) S.down = false; };
+  ipcMain.handle('session:cursor', () => {
+    if (!S || !S.video) return null;
+    const t = S.target, d = t.display, a = t.mode === 'area' ? { x: d.bounds.x + t.rect.x, y: d.bounds.y + t.rect.y, width: t.rect.width, height: t.rect.height } : d.bounds;
+    const p = screen.getCursorScreenPoint();
+    return { x: (p.x - a.x) / a.width, y: (p.y - a.y) / a.height, down: !!S.down };
+  });
   function abort() {
     if (!S) return;
     const s = S; S = null;
+    try { uio?.off('mousedown', btnDown); uio?.off('mouseup', btnUp); } catch {}
     try { uio?.off('mousedown', onDown); uio?.off('wheel', onWheel); uio?.off('keydown', onKey); uio?.stop(); } catch {}
     s.ax.stop();
     clearTimeout(s.scrollTimer);
@@ -347,12 +362,18 @@ module.exports = function sessions(ctx) {
     await s.chain; await endScroll(); await s.chain;
     await flushTyping(0, null);
     const doc = s.doc;
+    let film = null;
+    if (s.video) { const v = await ask(s.video.display, { cmd: 'vstop' }, 180000); if (v && v.bytes && v.bytes.length) film = { bytes: Buffer.from(v.bytes), ext: v.ext || 'webm' }; }
     abort();
     if (!doc.steps.length) { ctx.toast?.('Nothing recorded', 'No clicks landed in the area being recorded.'); return; }
     doc.steps[0].rec.breakBefore = true;
     const dir = folder();
     const clean = doc.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '').trim().slice(0, 60) || 'Session';
     const file = freeName(dir, `${clean} (${doc.id})`, ct.EXT);
+    if (film) {                                  // the film goes beside the session, with its name
+      const vp = file.replace(/\.clicktrail$/i, '') + '.' + film.ext;
+      try { await fs.promises.writeFile(vp, film.bytes); doc.video = vp; allow(vp); } catch (e) { ctx.toast?.('The session video could not be saved', String(e.message ?? e)); }
+    }
     ct.save(file, doc);
     allow(file); notifyLibrary();
     if (settings.sesOpenIn === 'folder') shell.showItemInFolder(file); else showEditor(file);
@@ -380,16 +401,17 @@ module.exports = function sessions(ctx) {
     await S.chain; clearTimeout(S.scrollTimer);
     S.doc.steps = []; S.dirty = null; S.gesture = null; S.lastKey = null; S.lastStep = null; S.lastDir = null; S.last = '';
     for (const d of S.grabbers.keys()) await ask(d, { cmd: 'reset' });
+    if (S.video) await ask(S.video.display, { cmd: 'vrestart' });
     publish(); ctx.toast?.('Recording started again', 'The earlier steps were thrown away. Your next click is step 1.');
   }
-  const togglePause = () => { if (!S) return; S.paused = !S.paused; if (!S.paused) S.lastKey = null; publish(); };
+  const togglePause = () => { if (!S) return; S.paused = !S.paused; if (!S.paused) S.lastKey = null; if (S.video) ask(S.video.display, { cmd: S.paused ? 'vpause' : 'vresume' }); publish(); };
 
   ipcMain.on('session:cmd', (_e, c) => { if (c === 'stop') stop(); else if (c === 'pause') togglePause(); else if (c === 'restart') restart(); else if (c === 'cancel') cancel(); });
   ipcMain.handle('session:state', () => (S ? { count: S.doc.steps.length, paused: S.paused, last: S.last } : null));
 
   // ---- opened sessions (the editor works on the records; the pictures stay here and are served by media://sess/<key>/<step>/<kind>)
   const wireDoc = (d) => ({
-    id: d.id, name: d.name, startedAt: d.startedAt, style: d.style, procedure: d.procedure,
+    id: d.id, name: d.name, startedAt: d.startedAt, style: d.style, procedure: d.procedure, video: d.video || '',
     steps: d.steps.map((s) => ({ ...s.rec, _f: !!s.frame, _a: !!s.afterFrame, _c: !!s.customFrame })),
   });
   ipcMain.handle('session:open', async (_e, p) => {

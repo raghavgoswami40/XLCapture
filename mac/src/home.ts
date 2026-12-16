@@ -9,7 +9,7 @@ const DELAYS = [1, 2, 3, 5, 10, 15, 30];
 const DEFAULTS: Record<Tab, Record<string, unknown>> = {
   image: { imgSel: 'area', copy: true, editor: true, cursor: false, delay: 0 },
   video: { videoDelay: 0, mic: true, micId: '', vidCursor: true, vidHighlight: true, vidClick: true },
-  session: { sesTarget: 'pick', sesOpenIn: 'editor', sesTyping: true, sesScroll: true, sesDelay: 0 },
+  session: { sesTarget: 'pick', sesOpenIn: 'editor', sesTyping: true, sesScroll: true, sesVideo: true, sesVideoMic: false, sesDelay: 0 },
 };
 
 export default async function home() {
@@ -52,6 +52,27 @@ export default async function home() {
         m.append(b);
       }
       document.body.append(m);
+      const r = chev.getBoundingClientRect();
+      m.style.left = `${Math.max(8, r.right - m.offsetWidth)}px`; m.style.top = `${Math.min(r.bottom + 4, window.innerHeight - m.offsetHeight - 8)}px`;
+      const off = (e: Event) => { if (!m.contains(e.target as Node)) { m.remove(); document.removeEventListener('pointerdown', off, true); } };
+      setTimeout(() => document.addEventListener('pointerdown', off, true), 0);
+    };
+    return el('div', { cls: 'frow trow' }, label, t, chev);
+  };
+
+  // "Also record a video (MP4)" with its switch, and an arrow that opens the sound choices (the microphone; macOS has no system audio without a driver)
+  const videoRow = (s: { sesVideo: boolean; sesVideoMic: boolean }) => {
+    const label = el('label', {}, 'Also record a video (MP4)');
+    const t = sw(s.sesVideo, 'Also record a video (MP4)', async (v) => { await set({ sesVideo: v }); render(); });
+    const chev = el('button', { cls: 'btn icon bare', title: 'Sound in the session video', ariaLabel: 'Sound in the session video' }, icon('chevron', 16));
+    chev.onclick = () => {
+      document.querySelectorAll('.menu').forEach((m) => m.remove());
+      const m = el('div', { cls: 'menu', role: 'menu' });
+      m.append(el('div', { cls: 'item', css: 'opacity:.6;pointer-events:none' }, 'Sound in the session video'));
+      const mic = el('button', { cls: 'item', role: 'menuitem' } as Partial<HTMLButtonElement>, `Record the microphone${s.sesVideoMic ? '  ✓' : ''}`);
+      mic.onclick = async () => { m.remove(); const on = !s.sesVideoMic; await set({ sesVideoMic: on, ...(on && !s.sesVideo ? { sesVideo: true } : {}) }); render(); };
+      const sys = el('button', { cls: 'item', role: 'menuitem', disabled: true, title: 'macOS needs a separate audio driver to record system sound' } as Partial<HTMLButtonElement>, 'Record system audio');
+      m.append(mic, sys); document.body.append(m);
       const r = chev.getBoundingClientRect();
       m.style.left = `${Math.max(8, r.right - m.offsetWidth)}px`; m.style.top = `${Math.min(r.bottom + 4, window.innerHeight - m.offsetHeight - 8)}px`;
       const off = (e: Event) => { if (!m.contains(e.target as Node)) { m.remove(); document.removeEventListener('pointerdown', off, true); } };
@@ -125,6 +146,7 @@ export default async function home() {
         toggleRow('Record typing', s.sesTyping, (v) => set({ sesTyping: v })),
         toggleRow('Record scrolling', s.sesScroll, (v) => set({ sesScroll: v })),
         delayRow('sesDelay'),
+        videoRow(s),
       ];
     }
 

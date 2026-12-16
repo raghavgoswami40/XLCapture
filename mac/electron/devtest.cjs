@@ -252,6 +252,54 @@ module.exports = async function devtest(x) {
       const back = ct.parse(fs.readFileSync(path.join(x.settings.folder, file)));
       check('a session file written here reads back with its pictures', back.steps.length === 4 && back.steps[0].frame.equals(p1) && back.steps[2].rec.breakBefore === true && back.steps[0].rec.label === 'Save');
       await editorChecks(file, 'synthetic');
+
+      // ---- shapes drawn on a screenshot, and copied steps (the session saved after each, then read back)
+      {
+        const sfile = path.join(x.settings.folder, file);
+        x.showEditor(sfile);
+        const sed2 = await until(() => { const e = x.wins().editor; return e && e.isVisible() && e; });
+        await until(() => js(sed2, `document.querySelectorAll('.sview .steprow').length`), 15000);
+        await wait(600); sed2.focus();
+        const read = () => ct.parse(fs.readFileSync(sfile));
+        const canvasBox = () => js(sed2, `(() => { const c = document.querySelector('.sstage canvas'); const b = c.getBoundingClientRect(); return { x: b.left, y: b.top, w: b.width, h: b.height, cw: c.width, ch: c.height }; })()`);
+        const menuItem = async (btn, label) => {
+          await js(sed2, `[...document.querySelectorAll('.sview .tools .btn, .sview .sactions .btn')].find((b) => b.textContent.includes('${btn}')).click()`); await wait(250);
+          await js(sed2, `[...document.querySelectorAll('.menu .item')].find((b) => b.textContent.includes('${label}')).click()`); await wait(250);
+        };
+        await js(sed2, `document.querySelector('.sview .steprow').click()`); await wait(200);
+        let cvb = await canvasBox(), zk = cvb.w / cvb.cw;
+        const at = (px, py) => [cvb.x + px * zk, cvb.y + py * zk];
+        // a rectangle, drawn with the mouse
+        await menuItem('Shapes', 'Draw a rectangle');
+        { const [a, b] = at(150, 400), [c, d] = at(420, 520); await dragOn(sed2, { x: 0, y: 0 }, a, b, c, d); }
+        await wait(300); await key(sed2, 'S', ['control']); await wait(900);
+        let st0 = read().steps[0].rec;
+        check('a rectangle drawn on the screenshot is saved with the step', Array.isArray(st0.shapes) && st0.shapes.length === 1 && st0.shapes[0].kind === 'rect' && Math.abs(st0.shapes[0].x2 - st0.shapes[0].x1 - 270) < 8, JSON.stringify(st0.shapes));
+        // an arrow, then an ellipse; dragging the rectangle's edge moves it; Delete takes the chosen shape away
+        await menuItem('Shapes', 'Draw an arrow'); { const [a, b] = at(600, 450), [c, d] = at(800, 550); await dragOn(sed2, { x: 0, y: 0 }, a, b, c, d); }
+        await wait(200);
+        const rectBefore = read().steps[0].rec.shapes[0];
+        { const [a, b] = at(285, 400), [c, d] = at(335, 440); await dragOn(sed2, { x: 0, y: 0 }, a, b, c, d); }      // the rectangle's top edge
+        await wait(200); await key(sed2, 'S', ['control']); await wait(900);
+        st0 = read().steps[0].rec;
+        check('an arrow was added, and dragging the rectangle moved it', st0.shapes.length === 2 && st0.shapes[1].kind === 'arrow' && st0.shapes[0].x1 > rectBefore.x1 + 20, JSON.stringify(st0.shapes.map((q) => [q.kind, Math.round(q.x1), Math.round(q.y1)])));
+        await key(sed2, 'Delete'); await wait(250); await key(sed2, 'S', ['control']); await wait(900);
+        st0 = read().steps[0].rec;
+        check('Delete takes the chosen shape away', st0.shapes.length === 1 && st0.shapes[0].kind === 'arrow', JSON.stringify((st0.shapes || []).map((q) => q.kind)));
+        await key(sed2, 'Z', ['control']); await wait(250); await key(sed2, 'S', ['control']); await wait(900);
+        check('undo brings the shape back', read().steps[0].rec.shapes.length === 2);
+        await shot(sed2, '21-session-shapes');
+        // copy the first step (with its shapes) and paste it on the second screen
+        await js(sed2, `document.querySelector('.sview .steprow').click()`); await wait(200);
+        await key(sed2, 'C', ['control']); await wait(250);
+        await js(sed2, `[...document.querySelectorAll('.sview .steprow')][2].click()`); await wait(250);
+        await key(sed2, 'V', ['control']); await wait(500); await key(sed2, 'S', ['control']); await wait(900);
+        let all = read().steps;
+        const pasted = all.find((q) => q.rec.decor === true && Array.isArray(q.rec.shapes));
+        check('copied steps are pasted on another screen, with their shapes', all.length === 5 && !!pasted && pasted.rec.shapes.length === 2 && pasted.rec.breakBefore !== true && !pasted.frame, `${all.length} steps`);
+        await key(sed2, 'D', ['control']); await wait(500); await key(sed2, 'S', ['control']); await wait(900);
+        check('Duplicate makes another copy of the chosen step on the same screen', read().steps.length === 6);
+      }
     }
 
     // ---- tasks, several screens at once, PowerPoint and PDF, the library's Select, and light / dark
@@ -579,6 +627,7 @@ module.exports = async function devtest(x) {
         { a: 'click', ...C }, { a: 'wait', ms: 1100 },
       ]));
       const beforeSes = new Set(files());
+      x.settings.sesVideo = true; x.settings.sesVideoMic = false;
       await x.startSession();
       const sp = await until(() => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('#panel:session') && w.isVisible()), 20000);
       check('session panel opens', !!sp);
@@ -620,6 +669,8 @@ module.exports = async function devtest(x) {
         const bad = Buffer.from(fs.readFileSync(tmp)); bad[bad.length - 40] ^= 1;
         let refused = false; try { ct.parse(bad); } catch { refused = true; }
         check('shared copy round-trips and tampering is refused', back.steps.length === doc.steps.length && refused);
+        const filmed = ct.parse(fs.readFileSync(path.join(x.settings.folder, sesFile))).video;
+        check('the session also saved a video beside it (Also record a video)', !!filmed && fs.existsSync(filmed) && fs.statSync(filmed).size > 2000 && filmed.replace(/\.\w+$/, '') === path.join(x.settings.folder, sesFile).replace(/\.clicktrail$/, ''), filmed ? `${path.basename(filmed)}, ${fs.statSync(filmed).size} bytes` : 'none');
         check('thumbnail for the library', (x.sess.thumb(path.join(x.settings.folder, sesFile)) || []).length > 200);
 
         await editorChecks(sesFile, 'recorded');

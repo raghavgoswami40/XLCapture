@@ -73,15 +73,15 @@ export function drawCursor(g: CanvasRenderingContext2D, W: number, H: number, tr
   g.save();
   if (at && at.x > -0.05 && at.x < 1.05 && at.y > -0.05 && at.y < 1.05) {
     const x = at.x * W, y = at.y * H;
-    if (fx.highlight) { g.fillStyle = rgba(fx.hlColor, 120 / 255); g.beginPath(); g.arc(x, y, 24 * dpi, 0, Math.PI * 2); g.fill(); }
+    if (fx.highlight) { g.fillStyle = rgba(fx.hlColor, 120 / 255); g.beginPath(); g.arc(x, y, 15 * dpi, 0, Math.PI * 2); g.fill(); }      // a disc close round the pointer, as in Snagit
     if (fx.pointer && own) arrow(g, x, y, dpi * Math.max(0.25, fx.size));
   }
   if (fx.clicks) {
-    const anim = 0.55;                                                                // a ring that opens out and fades over half a second
+    // as in Snagit: a thin ring, no fill, that opens slowly from the click and fades over about a second
+    const anim = 1.0;
     for (const c of track.clicks(t - anim, t)) {
-      const k = (t - c.t) / anim, e = 1 - (1 - k) * (1 - k), r = (8 + 30 * e) * dpi, a = 0.9 * (1 - k), x = c.x * W, y = c.y * H;
-      g.fillStyle = rgba(fx.clickColor, a / 4); g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
-      g.strokeStyle = rgba(fx.clickColor, a); g.lineWidth = 3 * dpi; g.stroke();
+      const k = (t - c.t) / anim, r = (1.6 + 19.2 * k) * dpi, a = 0.6 * (1 - Math.pow(k, 1.5)), x = c.x * W, y = c.y * H;
+      g.strokeStyle = rgba(fx.clickColor, a); g.lineWidth = Math.max(1.2, 1.6 * dpi); g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.stroke();
     }
   }
   g.restore();
